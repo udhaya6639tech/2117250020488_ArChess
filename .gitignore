@@ -1,0 +1,6 @@
+﻿target/
+*_BACKUP_*.jar
+*.log
+.idea/
+.DS_Store
+Thumbs.db
