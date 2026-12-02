@@ -13,6 +13,7 @@ import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.Polygon;
 import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -25,6 +26,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -34,72 +36,69 @@ import javax.swing.SwingUtilities;
 /**
  * Pure Java 21 software 3D renderer displaying a perspective 3D chessboard,
  * all 32 sculpted 3D pieces, Z-buffered Blinn-Phong lighting, soft shadows,
- * orbit/zoom mouse controls, live OpenCV webcam background compositing, and
- * 21-landmark hand skeleton overlays without requiring LWJGL native DLLs.
+ * finger-controlled virtual mouse arrow cursor, and physical laptop mouse controls.
  */
 public class Software3DRenderer extends JPanel {
 
+    public interface PointerListener {
+        void onPointerMove(float normX, float normY);
+
+        void onPointerLeftDown(float normX, float normY);
+
+        void onPointerLeftDrag(float normX, float normY);
+
+        void onPointerLeftUp(float normX, float normY);
+    }
+
     private static final long serialVersionUID = 1L;
-    public static final String MODE_STATUS_TEXT = "3D Software AR Renderer (Java 21) – 21 Landmarks Active";
+    public static final String MODE_STATUS_TEXT = "3D Chessboard – Finger Virtual Mouse & Physical Mouse";
 
     private static final Color BG_NAVY = new Color(9, 13, 24);
     private static final Color STATUS_CYAN = new Color(56, 189, 248);
+    private static final Color CURSOR_OUTLINE = new Color(9, 13, 24);
+    private static final Color CURSOR_SHADOW = new Color(0, 0, 0, 115);
+    private static final Color CURSOR_FILL_IDLE = Color.WHITE;
+    private static final Color CURSOR_FILL_PRESSED = new Color(186, 230, 253);
+    private static final BasicStroke CURSOR_OUTLINE_STROKE =
+            new BasicStroke(2.0f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
 
-    // Reusable drawing objects for zero-allocation 21-landmark overlay rendering
-    private static final BasicStroke SKELETON_OUTER_STROKE =
-            new BasicStroke(5.0f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
-    private static final BasicStroke SKELETON_INNER_STROKE =
-            new BasicStroke(2.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
-    private static final BasicStroke PINCH_OUTER_STROKE =
-            new BasicStroke(5.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
-    private static final BasicStroke PINCH_ACTIVE_STROKE =
-            new BasicStroke(3.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
-    private static final BasicStroke TIP_RING_STROKE = new BasicStroke(2.0f);
-    private static final BasicStroke JOINT_RING_STROKE = new BasicStroke(1.3f);
-    private static final BasicStroke INDICATOR_OUTLINE_STROKE = new BasicStroke(2.8f);
-
-    private static final Color OUTLINE_DARK = new Color(9, 13, 24, 245);
-    private static final Color INDICATOR_WHITE = new Color(255, 255, 255);      // Open / Confirmed Release
-    private static final Color INDICATOR_YELLOW = new Color(250, 204, 21);      // 3-frame Confirmation in progress
-    private static final Color INDICATOR_GREEN = new Color(34, 255, 102);       // Confirmed Pinch / Active Drag
-    private static final Color INDICATOR_GREEN_GLOW = new Color(34, 255, 102, 95);
-    private static final Color INDICATOR_YELLOW_GLOW = new Color(250, 204, 21, 95);
-    private static final Color PALM_BONE_COLOR = new Color(226, 232, 240);
-    private static final Color WRIST_COLOR = new Color(248, 113, 113);        // 0: Red-Coral
-    private static final Color THUMB_COLOR = new Color(250, 204, 21);         // 1-4: Bright Gold/Yellow
-    private static final Color INDEX_COLOR = new Color(52, 211, 153);         // 5-8: Bright Emerald Green
-    private static final Color MIDDLE_COLOR = new Color(56, 189, 248);        // 9-12: Sky Cyan
-    private static final Color RING_COLOR = new Color(192, 132, 252);         // 13-16: Bright Violet
-    private static final Color PINKY_COLOR = new Color(251, 146, 60);         // 17-20: Vivid Orange
-    private static final Color PINCH_LINE_COLOR = new Color(244, 114, 182);   // Magenta pinch connector
-    private static final Color LABEL_BG = new Color(9, 13, 24, 215);
-    private static final Color BADGE_BG = new Color(9, 13, 24, 205);
-    private static final Color BADGE_BORDER = new Color(56, 189, 248, 185);
-    private static final Font LANDMARK_NUM_FONT = new Font("Consolas", Font.BOLD, 11);
-    private static final Font PINCH_LABEL_FONT = new Font("Segoe UI", Font.BOLD, 11);
-    private static final Font HAND_TAG_FONT = new Font("Segoe UI", Font.BOLD, 10);
-    private static final Font BADGE_FONT = new Font("Segoe UI", Font.BOLD, 11);
-
-    private static final boolean DIAGNOSTICS_ENABLED = Boolean.getBoolean("archess.diagnostics");
-    private volatile long lastTrackingLogMs = 0L;
-    private volatile long lastLandmarkDrawLogMs = 0L;
+    // Classic mouse arrow shape anchored with tip at (0, 0)
+    private static final int[] ARROW_X = {0, 0, 5, 8, 11, 8, 14};
+    private static final int[] ARROW_Y = {0, 19, 15, 22, 20, 13, 13};
 
     private final SoftwareCamera camera = new SoftwareCamera();
     private final Projection3D projection = new Projection3D();
     private final SoftwareChessboardRenderer boardRenderer = new SoftwareChessboardRenderer();
     private final SoftwareChessPieceRenderer pieceRenderer = new SoftwareChessPieceRenderer();
     private final float[] basisScratch = new float[12];
-    private final int[] lmPxScratch = new int[HandLandmarks.LANDMARK_COUNT];
-    private final int[] lmPyScratch = new int[HandLandmarks.LANDMARK_COUNT];
+    private final Polygon cursorPoly = new Polygon();
+    private final Polygon cursorShadowPoly = new Polygon();
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final RenderCanvas renderCanvas = new RenderCanvas();
     private final java.util.concurrent.atomic.AtomicBoolean canvasRepaintPending = new java.util.concurrent.atomic.AtomicBoolean(false);
     private final JLabel modeStatusLabel;
 
+    private volatile PointerListener pointerListener;
     private volatile ChessBoard boardSnapshot = new ChessBoard();
-    private volatile BufferedImage cameraFrame;
     private volatile HandTrackingResult trackingResult = HandTrackingResult.notDetected();
+
+    private volatile boolean cameraViewVisible = false;
+    private volatile BufferedImage cameraPreviewFrame;
+    private volatile int pipX = -1;
+    private volatile int pipY = 12;
+    private static final int PIP_WIDTH = 188;
+    private static final int PIP_HEIGHT = 141;
+    private static final int PIP_HEADER_HEIGHT = 20;
+    private static final Font PIP_FONT = new Font("Segoe UI", Font.BOLD, 10);
+    private boolean draggingPip = false;
+    private int pipDragOffsetX;
+    private int pipDragOffsetY;
+
+    private volatile boolean virtualCursorVisible = false;
+    private volatile float virtualCursorNormX = 0.5f;
+    private volatile float virtualCursorNormY = 0.5f;
+    private volatile boolean virtualLeftButtonDown = false;
 
     private volatile int selectedFile = -1;
     private volatile int selectedRank = -1;
@@ -111,11 +110,15 @@ public class Software3DRenderer extends JPanel {
     private volatile float dragWorldZ = 0.0f;
 
     private volatile float renderScale = 0.85f;
-    private volatile int targetFps = 45;
-    private volatile boolean showHandLandmarks = true;
-    private volatile boolean showLandmarkNumbers = true;
+    private volatile int targetFps = 60;
+    private volatile boolean sceneDirty = true;
+    private volatile boolean backdropDirty = true;
+    private int cachedSceneW = 0;
+    private int cachedSceneH = 0;
     private volatile BufferedImage presentedFrame;
     private volatile BufferedImage presentedComposite;
+    private volatile double cursorUpdateFps = 0.0;
+    private long lastCursorUpdateNs = 0L;
 
     private BufferedImage frontBuffer;
     private int[] frontPixels;
@@ -143,11 +146,19 @@ public class Software3DRenderer extends JPanel {
         this.modeStatusLabel.setForeground(STATUS_CYAN);
         this.modeStatusLabel.setBorder(BorderFactory.createEmptyBorder(4, 8, 5, 8));
 
-        renderCanvas.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        renderCanvas.setCursor(Cursor.getPredefinedCursor(Cursor.DEFAULT_CURSOR));
         installMouseControls();
 
         add(renderCanvas, BorderLayout.CENTER);
         add(modeStatusLabel, BorderLayout.SOUTH);
+    }
+
+    public void setPointerListener(PointerListener listener) {
+        this.pointerListener = listener;
+    }
+
+    public JPanel getRenderCanvas() {
+        return renderCanvas;
     }
 
     private void installMouseControls() {
@@ -156,23 +167,89 @@ public class Software3DRenderer extends JPanel {
             public void mousePressed(MouseEvent e) {
                 lastMouseX = e.getX();
                 lastMouseY = e.getY();
+                if (SwingUtilities.isLeftMouseButton(e)) {
+                    if (isPointInPip(e.getX(), e.getY())) {
+                        draggingPip = true;
+                        int px = resolvePipX(Math.max(1, renderCanvas.getWidth()));
+                        int py = resolvePipY(Math.max(1, renderCanvas.getHeight()));
+                        pipDragOffsetX = e.getX() - px;
+                        pipDragOffsetY = e.getY() - py;
+                        return;
+                    }
+                    draggingPip = false;
+                    PointerListener pl = pointerListener;
+                    if (pl != null) {
+                        pl.onPointerLeftDown(toNormX(e.getX()), toNormY(e.getY()));
+                    }
+                }
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (SwingUtilities.isLeftMouseButton(e)) {
+                    if (draggingPip) {
+                        draggingPip = false;
+                        return;
+                    }
+                    PointerListener pl = pointerListener;
+                    if (pl != null) {
+                        pl.onPointerLeftUp(toNormX(e.getX()), toNormY(e.getY()));
+                    }
+                }
             }
         });
         renderCanvas.addMouseMotionListener(new MouseMotionAdapter() {
             @Override
+            public void mouseMoved(MouseEvent e) {
+                PointerListener pl = pointerListener;
+                if (pl != null && !isPointInPip(e.getX(), e.getY())) {
+                    pl.onPointerMove(toNormX(e.getX()), toNormY(e.getY()));
+                }
+            }
+
+            @Override
             public void mouseDragged(MouseEvent e) {
+                if (draggingPip) {
+                    int cw = Math.max(1, renderCanvas.getWidth());
+                    int ch = Math.max(1, renderCanvas.getHeight());
+                    pipX = Math.max(8, Math.min(cw - PIP_WIDTH - 8, e.getX() - pipDragOffsetX));
+                    pipY = Math.max(8, Math.min(ch - PIP_HEIGHT - PIP_HEADER_HEIGHT - 8, e.getY() - pipDragOffsetY));
+                    requestCanvasRepaint();
+                    return;
+                }
                 int dx = e.getX() - lastMouseX;
                 int dy = e.getY() - lastMouseY;
                 lastMouseX = e.getX();
                 lastMouseY = e.getY();
-                if (SwingUtilities.isLeftMouseButton(e)) {
+                if (SwingUtilities.isLeftMouseButton(e) && draggingPiece) {
+                    PointerListener pl = pointerListener;
+                    if (pl != null) {
+                        pl.onPointerLeftDrag(toNormX(e.getX()), toNormY(e.getY()));
+                    }
+                } else {
                     camera.orbit(-dx * 0.45f, dy * 0.35f);
+                    sceneDirty = true;
+                    backdropDirty = true;
+                    requestCanvasRepaint();
                 }
             }
         });
-        renderCanvas.addMouseWheelListener((MouseWheelEvent e) ->
-                camera.zoom((float) (e.getPreciseWheelRotation() * 0.9))
-        );
+        renderCanvas.addMouseWheelListener((MouseWheelEvent e) -> {
+            camera.zoom((float) (e.getPreciseWheelRotation() * 0.9));
+            sceneDirty = true;
+            backdropDirty = true;
+            requestCanvasRepaint();
+        });
+    }
+
+    private float toNormX(int x) {
+        int w = Math.max(1, renderCanvas.getWidth());
+        return Math.max(0.0f, Math.min(1.0f, (float) x / w));
+    }
+
+    private float toNormY(int y) {
+        int h = Math.max(1, renderCanvas.getHeight());
+        return Math.max(0.0f, Math.min(1.0f, (float) y / h));
     }
 
     public synchronized void startRenderLoop() {
@@ -194,6 +271,7 @@ public class Software3DRenderer extends JPanel {
         }
         if (toStop != null && toStop != Thread.currentThread()) {
             toStop.interrupt();
+            LockSupport.unpark(toStop);
             try {
                 toStop.join(500L);
             } catch (InterruptedException ignored) {
@@ -201,6 +279,7 @@ public class Software3DRenderer extends JPanel {
             }
         }
         renderFps = 0.0;
+        avgRenderMs = 0.0;
         lastRenderTimeNs = 0L;
     }
 
@@ -213,21 +292,19 @@ public class Software3DRenderer extends JPanel {
     }
 
     public void setShowHandLandmarks(boolean show) {
-        this.showHandLandmarks = show;
-        renderCanvas.repaint();
+        // Landmark visualizations intentionally removed; only normal virtual mouse arrow cursor is displayed
     }
 
     public boolean isShowHandLandmarks() {
-        return showHandLandmarks;
+        return false;
     }
 
     public void setShowLandmarkNumbers(boolean showNumbers) {
-        this.showLandmarkNumbers = showNumbers;
-        renderCanvas.repaint();
+        // Landmark numbers intentionally disabled
     }
 
     public boolean isShowLandmarkNumbers() {
-        return showLandmarkNumbers;
+        return false;
     }
 
     public void requestCanvasRepaint() {
@@ -242,47 +319,112 @@ public class Software3DRenderer extends JPanel {
     public void updateBoardSnapshot(ChessBoard snapshot) {
         if (snapshot != null) {
             this.boardSnapshot = snapshot;
+            this.sceneDirty = true;
+            this.backdropDirty = true;
+            wakeRenderThread();
         }
     }
 
-    public void updateCameraFrame(BufferedImage frame) {
-        this.cameraFrame = frame;
-    }
-
-    public BufferedImage getCameraFrame() {
-        return cameraFrame;
-    }
-
-    public void clearCameraOverlay() {
-        this.cameraFrame = null;
-        this.trackingResult = HandTrackingResult.notDetected();
-        this.draggingPiece = false;
-        this.hoverFile = -1;
-        this.hoverRank = -1;
-        this.presentedComposite = null;
+    public void setCameraViewVisible(boolean visible) {
+        this.cameraViewVisible = visible;
+        if (!visible) {
+            this.cameraPreviewFrame = null;
+        }
+        this.backdropDirty = true;
+        wakeRenderThread();
         requestCanvasRepaint();
     }
 
+    public boolean isCameraViewVisible() {
+        return cameraViewVisible;
+    }
+
+    public void updateCameraFrame(BufferedImage frame) {
+        if (cameraViewVisible) {
+            this.cameraPreviewFrame = frame;
+            this.backdropDirty = true;
+        } else {
+            this.cameraPreviewFrame = null;
+        }
+    }
+
+    public BufferedImage getCameraFrame() {
+        return cameraViewVisible ? cameraPreviewFrame : null;
+    }
+
+    public void clearCameraOverlay() {
+        this.cameraPreviewFrame = null;
+        this.trackingResult = HandTrackingResult.notDetected();
+        this.virtualCursorVisible = false;
+        this.virtualLeftButtonDown = false;
+        this.draggingPiece = false;
+        this.hoverFile = -1;
+        this.hoverRank = -1;
+        this.cursorUpdateFps = 0.0;
+        this.lastCursorUpdateNs = 0L;
+        this.sceneDirty = true;
+        this.backdropDirty = true;
+        requestCanvasRepaint();
+    }
+
+    public void updateVirtualCursor(boolean visible, float normX, float normY, boolean leftButtonDown) {
+        long now = System.nanoTime();
+        if (visible && lastCursorUpdateNs > 0L) {
+            long dt = now - lastCursorUpdateNs;
+            if (dt > 0L) {
+                double instFps = 1_000_000_000.0 / dt;
+                cursorUpdateFps = (cursorUpdateFps == 0.0) ? instFps : (cursorUpdateFps * 0.85 + instFps * 0.15);
+            }
+        }
+        lastCursorUpdateNs = visible ? now : 0L;
+        if (!visible) {
+            cursorUpdateFps = 0.0;
+        }
+        this.virtualCursorVisible = visible;
+        this.virtualCursorNormX = Math.max(0.0f, Math.min(1.0f, normX));
+        this.virtualCursorNormY = Math.max(0.0f, Math.min(1.0f, normY));
+        this.virtualLeftButtonDown = leftButtonDown;
+        // Direct lightweight EDT cursor repaint without blocking on 3D or webcam PiP
+        if (SwingUtilities.isEventDispatchThread()) {
+            renderCanvas.repaint();
+        } else {
+            requestCanvasRepaint();
+        }
+    }
+
+    public double getCursorUpdateFps() {
+        return cursorUpdateFps;
+    }
+
+    public boolean isVirtualCursorVisible() {
+        return virtualCursorVisible;
+    }
+
+    public float getVirtualCursorNormX() {
+        return virtualCursorNormX;
+    }
+
+    public float getVirtualCursorNormY() {
+        return virtualCursorNormY;
+    }
+
+    public boolean isVirtualLeftButtonDown() {
+        return virtualLeftButtonDown;
+    }
+
     public void setHoverSquare(int file, int rank) {
-        this.hoverFile = file;
-        this.hoverRank = rank;
+        if (this.hoverFile != file || this.hoverRank != rank) {
+            this.hoverFile = file;
+            this.hoverRank = rank;
+            this.sceneDirty = true;
+            this.backdropDirty = true;
+            wakeRenderThread();
+        }
     }
 
     public void updateTracking(HandTrackingResult result) {
         if (result != null) {
             this.trackingResult = result;
-            long now = System.currentTimeMillis();
-            if ((DIAGNOSTICS_ENABLED || now - lastTrackingLogMs >= 2000L) && result.getHandCount() > 0) {
-                lastTrackingLogMs = now;
-                HandLandmarks hl = result.getHands().get(0);
-                System.out.printf("[updateTracking] Hand detected! lmCount=%d status=%s wrist=(%.3f,%.3f) thumb4=(%.3f,%.3f) index8=(%.3f,%.3f)%n",
-                        result.getHandCount() * HandLandmarks.LANDMARK_COUNT,
-                        result.getHandStatus(),
-                        hl.getX(0), hl.getY(0),
-                        hl.getThumbTipX(), hl.getThumbTipY(),
-                        hl.getIndexTipX(), hl.getIndexTipY());
-            }
-            requestCanvasRepaint();
         }
     }
 
@@ -308,14 +450,23 @@ public class Software3DRenderer extends JPanel {
             }
             this.legalCoordinates = coords;
         }
+        this.sceneDirty = true;
+        this.backdropDirty = true;
+        wakeRenderThread();
+    }
+
+    private void wakeRenderThread() {
+        Thread rt = this.renderThread;
+        if (rt != null) {
+            LockSupport.unpark(rt);
+        }
     }
 
     /**
-     * Maps camera-normalized fingertip coordinates (normX, normY in [0, 1]) through
-     * the live camera viewport transform onto the 3D board plane using
-     * {@link SoftwareCamera#screenToBoardPlane} and returns {fileIdx, rankIdx, worldX, worldZ}.
+     * Maps normalized canvas coordinates (normX, normY in [0, 1]) directly onto the
+     * 3D chessboard plane using {@link SoftwareCamera#screenToBoardPlane}.
      */
-    public float[] mapFingertipToBoard(float normX, float normY) {
+    public float[] mapScreenToBoard(float normX, float normY) {
         int w = renderCanvas.getWidth();
         int h = renderCanvas.getHeight();
         if (w <= 1 || h <= 1) {
@@ -326,18 +477,12 @@ public class Software3DRenderer extends JPanel {
             w = 800;
             h = 600;
         }
-        float panelNormX = normX;
-        float panelNormY = normY;
-        BufferedImage cam = cameraFrame;
-        if (cam != null) {
-            int[] rect = computeCameraViewport(cam, w, h);
-            panelNormX = (rect[0] + normX * rect[2]) / w;
-            panelNormY = (rect[1] + normY * rect[3]) / h;
-        }
-        float[] hit = camera.screenToBoardPlane(panelNormX, panelNormY, w, h);
+        float clampedX = Math.max(0.0f, Math.min(1.0f, normX));
+        float clampedY = Math.max(0.0f, Math.min(1.0f, normY));
+        float[] hit = camera.screenToBoardPlane(clampedX, clampedY, w, h);
         if (hit == null) {
-            int f = Math.max(0, Math.min(7, (int) Math.floor(panelNormX * 8.0f)));
-            int r = Math.max(0, Math.min(7, 7 - (int) Math.floor(panelNormY * 8.0f)));
+            int f = Math.max(0, Math.min(7, (int) Math.floor(clampedX * 8.0f)));
+            int r = Math.max(0, Math.min(7, 7 - (int) Math.floor(clampedY * 8.0f)));
             return new float[]{f, r, f - 3.5f, 3.5f - r};
         }
         float wx = Math.max(-3.99f, Math.min(3.99f, hit[0]));
@@ -347,13 +492,11 @@ public class Software3DRenderer extends JPanel {
         return new float[]{fileIdx, rankIdx, wx, wz};
     }
 
-    private static int[] computeCameraViewport(BufferedImage cam, int w, int h) {
-        double scale = Math.max((double) w / cam.getWidth(), (double) h / cam.getHeight());
-        int dw = (int) Math.round(cam.getWidth() * scale);
-        int dh = (int) Math.round(cam.getHeight() * scale);
-        int ox = (w - dw) / 2;
-        int oy = (h - dh) / 2;
-        return new int[]{ox, oy, dw, dh};
+    /**
+     * Alias delegating to {@link #mapScreenToBoard(float, float)}.
+     */
+    public float[] mapFingertipToBoard(float normX, float normY) {
+        return mapScreenToBoard(normX, normY);
     }
 
     public SoftwareCamera getCamera() {
@@ -390,8 +533,7 @@ public class Software3DRenderer extends JPanel {
         int rh = Math.max(120, Math.round(targetHeight * renderScale));
         ensureWorkBuffers(rw, rh);
 
-        boolean hasCam = (cameraFrame != null);
-        Arrays.fill(workPixels, hasCam ? 0x00000000 : 0xFF090D18);
+        Arrays.fill(workPixels, 0xFF090D18);
         Arrays.fill(zBuffer, Float.MAX_VALUE);
 
         camera.copyBasis(basisScratch);
@@ -416,6 +558,8 @@ public class Software3DRenderer extends JPanel {
         return completed;
     }
 
+    private volatile double avgRenderMs = 0.0;
+
     /**
      * Returns the rolling measured software 3D rendering frame rate in FPS.
      *
@@ -425,52 +569,64 @@ public class Software3DRenderer extends JPanel {
         return renderFps;
     }
 
+    public double getAvgRenderMs() {
+        return avgRenderMs;
+    }
+
     private void runLoop() {
         while (running.get() && !Thread.currentThread().isInterrupted()) {
             long frameStart = System.nanoTime();
             int w = renderCanvas.getWidth();
             int h = renderCanvas.getHeight();
             if (isShowing() && w > 0 && h > 0) {
-                presentedComposite = renderCompositeFrame(w, h);
-                long now = System.nanoTime();
-                if (lastRenderTimeNs > 0) {
-                    long dtNs = now - lastRenderTimeNs;
-                    if (dtNs > 0) {
-                        double instantFps = 1_000_000_000.0 / dtNs;
-                        renderFps = (renderFps == 0.0) ? instantFps : (renderFps * 0.9 + instantFps * 0.1);
+                boolean needRender = backdropDirty || sceneDirty
+                        || presentedComposite == null || w != cachedSceneW || h != cachedSceneH;
+                if (needRender) {
+                    presentedComposite = renderBackdropComposite(w, h);
+                    backdropDirty = false;
+                    long now = System.nanoTime();
+                    double renderMs = (now - frameStart) / 1_000_000.0;
+                    avgRenderMs = (avgRenderMs == 0.0) ? renderMs : (avgRenderMs * 0.9 + renderMs * 0.1);
+                    if (lastRenderTimeNs > 0) {
+                        long dtNs = now - lastRenderTimeNs;
+                        if (dtNs > 0) {
+                            double instantFps = 1_000_000_000.0 / dtNs;
+                            renderFps = (renderFps == 0.0) ? instantFps : (renderFps * 0.9 + instantFps * 0.1);
+                        }
                     }
+                    lastRenderTimeNs = now;
+                    requestCanvasRepaint();
                 }
-                lastRenderTimeNs = now;
-                requestCanvasRepaint();
             }
 
             long frameMs = 1000L / targetFps;
             long elapsedMs = (System.nanoTime() - frameStart) / 1_000_000L;
             long sleepMs = Math.max(2L, frameMs - elapsedMs);
-            try {
-                Thread.sleep(sleepMs);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
+            LockSupport.parkNanos(sleepMs * 1_000_000L);
         }
     }
 
+    private synchronized BufferedImage getOrRenderSceneFrame(int w, int h) {
+        if (!sceneDirty && presentedFrame != null && w == cachedSceneW && h == cachedSceneH) {
+            return presentedFrame;
+        }
+        BufferedImage frame3d = renderSingleFrame(w, h);
+        this.presentedFrame = frame3d;
+        this.cachedSceneW = w;
+        this.cachedSceneH = h;
+        this.sceneDirty = false;
+        return frame3d;
+    }
+
     /**
-     * Renders and composites the full AR frame:
-     * 1. Live mirrored webcam background (visible around the board)
-     * 2. Virtual 3D chessboard and 32 pieces clearly above the webcam background (never obscured by hand pixels)
-     * 3. All 21 real hand landmarks &amp; color-coded skeleton above the chessboard for up to 2 hands
-     * 4. Foreground AR HUD badge
-     * Executed on the background worker thread using double-buffered reusable images.
+     * Composites cached/fresh 3D board + optional PiP camera preview (cursor drawn live on EDT).
      */
-    public synchronized BufferedImage renderCompositeFrame(int w, int h) {
+    private synchronized BufferedImage renderBackdropComposite(int w, int h) {
         int safeW = Math.max(1, w);
         int safeH = Math.max(1, h);
         ensureCompositeBuffers(safeW, safeH);
 
-        BufferedImage frame3d = renderSingleFrame(safeW, safeH);
-        this.presentedFrame = frame3d;
+        BufferedImage frame3d = getOrRenderSceneFrame(safeW, safeH);
 
         Graphics2D g2 = compositeWorkBuffer.createGraphics();
         try {
@@ -480,40 +636,12 @@ public class Software3DRenderer extends JPanel {
             g2.setColor(BG_NAVY);
             g2.fillRect(0, 0, safeW, safeH);
 
-            // 1. Live mirrored webcam background (physical hand remains naturally visible outside the board area)
-            BufferedImage cam = cameraFrame;
-            int ox = 0;
-            int oy = 0;
-            int dw = safeW;
-            int dh = safeH;
-            if (cam != null) {
-                int[] rect = computeCameraViewport(cam, safeW, safeH);
-                ox = rect[0];
-                oy = rect[1];
-                dw = rect[2];
-                dh = rect[3];
-                g2.drawImage(cam, ox, oy, dw, dh, null);
-            }
-
-            // 2. Virtual 3D chessboard + 32 pieces rendered clearly above webcam (no opaque hand mask hiding pieces)
             if (frame3d != null) {
                 g2.drawImage(frame3d, 0, 0, safeW, safeH, null);
             }
 
-            // 3. All 21 real hand landmarks & complete color-coded skeleton in the foreground above the board
-            HandTrackingResult tr = trackingResult;
-            if (showHandLandmarks && tr != null && tr.getHandCount() > 0) {
-                drawHandLandmarks(g2, ox, oy, dw, dh, tr);
-            }
-
-            // 4. Live thumb-index midpoint pinch indicator dot (WHITE / YELLOW / GREEN) drawn on top
-            if (tr != null && tr.getHandCount() > 0) {
-                drawPinchMidpointIndicator(g2, ox, oy, dw, dh, tr);
-            }
-
-            // 5. Foreground AR gesture badge when camera is active
-            if (cam != null && tr != null) {
-                drawForegroundGestureBadge(g2, tr);
+            if (cameraViewVisible && cameraPreviewFrame != null) {
+                drawCameraPipPreview(g2, safeW, safeH, cameraPreviewFrame);
             }
         } finally {
             g2.dispose();
@@ -523,6 +651,115 @@ public class Software3DRenderer extends JPanel {
         compositeWorkBuffer = compositeFrontBuffer;
         compositeFrontBuffer = completed;
         return completed;
+    }
+
+    /**
+     * Renders a complete snapshot including 3D board, optional PiP preview, and virtual cursor.
+     */
+    public synchronized BufferedImage renderCompositeFrame(int w, int h) {
+        int safeW = Math.max(1, w);
+        int safeH = Math.max(1, h);
+        ensureCompositeBuffers(safeW, safeH);
+
+        BufferedImage frame3d = renderSingleFrame(safeW, safeH);
+        this.presentedFrame = frame3d;
+        this.cachedSceneW = safeW;
+        this.cachedSceneH = safeH;
+        this.sceneDirty = false;
+
+        Graphics2D g2 = compositeWorkBuffer.createGraphics();
+        try {
+            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+            g2.setColor(BG_NAVY);
+            g2.fillRect(0, 0, safeW, safeH);
+
+            if (frame3d != null) {
+                g2.drawImage(frame3d, 0, 0, safeW, safeH, null);
+            }
+
+            if (cameraViewVisible && cameraPreviewFrame != null) {
+                drawCameraPipPreview(g2, safeW, safeH, cameraPreviewFrame);
+            }
+
+            if (virtualCursorVisible) {
+                drawVirtualMouseCursor(g2, safeW, safeH);
+            }
+        } finally {
+            g2.dispose();
+        }
+
+        BufferedImage completed = compositeWorkBuffer;
+        compositeWorkBuffer = compositeFrontBuffer;
+        compositeFrontBuffer = completed;
+        return completed;
+    }
+
+    private int resolvePipX(int canvasW) {
+        if (pipX < 0) {
+            return Math.max(8, canvasW - PIP_WIDTH - 12);
+        }
+        return Math.max(8, Math.min(canvasW - PIP_WIDTH - 8, pipX));
+    }
+
+    private int resolvePipY(int canvasH) {
+        return Math.max(8, Math.min(canvasH - PIP_HEIGHT - PIP_HEADER_HEIGHT - 8, pipY));
+    }
+
+    private boolean isPointInPip(int x, int y) {
+        if (!cameraViewVisible || cameraPreviewFrame == null) {
+            return false;
+        }
+        int cw = Math.max(1, renderCanvas.getWidth());
+        int ch = Math.max(1, renderCanvas.getHeight());
+        int px = resolvePipX(cw);
+        int py = resolvePipY(ch);
+        return x >= px && x <= px + PIP_WIDTH && y >= py && y <= py + PIP_HEIGHT + PIP_HEADER_HEIGHT;
+    }
+
+    private void drawCameraPipPreview(Graphics2D g2, int w, int h, BufferedImage preview) {
+        int px = resolvePipX(w);
+        int py = resolvePipY(h);
+        int totalH = PIP_HEIGHT + PIP_HEADER_HEIGHT;
+
+        g2.setColor(new Color(0, 0, 0, 140));
+        g2.fillRoundRect(px + 3, py + 4, PIP_WIDTH, totalH, 10, 10);
+
+        g2.setColor(new Color(15, 23, 42, 240));
+        g2.fillRoundRect(px, py, PIP_WIDTH, totalH, 10, 10);
+
+        g2.setFont(PIP_FONT);
+        g2.setColor(STATUS_CYAN);
+        g2.drawString("CAMERA VIEW (DRAG TO MOVE)", px + 8, py + 14);
+
+        g2.drawImage(preview, px + 3, py + PIP_HEADER_HEIGHT, PIP_WIDTH - 6, PIP_HEIGHT - 3, null);
+
+        g2.setStroke(new BasicStroke(1.6f));
+        g2.setColor(STATUS_CYAN);
+        g2.drawRoundRect(px, py, PIP_WIDTH, totalH, 10, 10);
+    }
+
+    private void drawVirtualMouseCursor(Graphics2D g2, int w, int h) {
+        int cx = Math.max(0, Math.min(w - 1, Math.round(virtualCursorNormX * w)));
+        int cy = Math.max(0, Math.min(h - 1, Math.round(virtualCursorNormY * h)));
+
+        cursorShadowPoly.reset();
+        cursorPoly.reset();
+        for (int i = 0; i < ARROW_X.length; i++) {
+            cursorShadowPoly.addPoint(cx + ARROW_X[i] + 2, cy + ARROW_Y[i] + 2);
+            cursorPoly.addPoint(cx + ARROW_X[i], cy + ARROW_Y[i]);
+        }
+
+        g2.setColor(CURSOR_SHADOW);
+        g2.fillPolygon(cursorShadowPoly);
+
+        g2.setColor(virtualLeftButtonDown ? CURSOR_FILL_PRESSED : CURSOR_FILL_IDLE);
+        g2.fillPolygon(cursorPoly);
+
+        g2.setStroke(CURSOR_OUTLINE_STROKE);
+        g2.setColor(CURSOR_OUTLINE);
+        g2.drawPolygon(cursorPoly);
     }
 
     private void ensureCompositeBuffers(int w, int h) {
@@ -548,286 +785,19 @@ public class Software3DRenderer extends JPanel {
         }
     }
 
-    private static Color getBoneColor(int a, int b) {
-        int hi = Math.max(a, b);
-        int lo = Math.min(a, b);
-        if ((lo == 5 && hi == 9) || (lo == 9 && hi == 13) || (lo == 13 && hi == 17)) {
-            return PALM_BONE_COLOR;
-        }
-        if (hi <= 4) {
-            return THUMB_COLOR;
-        }
-        if (hi <= 8) {
-            return INDEX_COLOR;
-        }
-        if (hi <= 12) {
-            return MIDDLE_COLOR;
-        }
-        if (hi <= 16) {
-            return RING_COLOR;
-        }
-        return PINKY_COLOR;
-    }
-
-    private static Color getLandmarkColor(int idx) {
-        if (idx == 0) {
-            return WRIST_COLOR;
-        }
-        if (idx <= 4) {
-            return THUMB_COLOR;
-        }
-        if (idx <= 8) {
-            return INDEX_COLOR;
-        }
-        if (idx <= 12) {
-            return MIDDLE_COLOR;
-        }
-        if (idx <= 16) {
-            return RING_COLOR;
-        }
-        return PINKY_COLOR;
-    }
-
-    private void drawHandLandmarks(
-            Graphics2D g2, int ox, int oy, int dw, int dh, HandTrackingResult tr
-    ) {
-        List<HandLandmarks> hands = tr.getHands();
-        if (hands.isEmpty()) {
-            return;
-        }
-
-        long now = System.currentTimeMillis();
-        if (DIAGNOSTICS_ENABLED || now - lastLandmarkDrawLogMs >= 2000L) {
-            lastLandmarkDrawLogMs = now;
-            System.out.println("LANDMARK DRAW METHOD CALLED");
-            System.out.println("LANDMARK COUNT: " + (hands.size() * HandLandmarks.LANDMARK_COUNT));
-            System.out.println("LANDMARK OVERLAY: VISIBLE");
-        }
-
-        GestureState primaryGesture = tr.getGestureState();
-
-        for (int handIdx = 0; handIdx < hands.size(); handIdx++) {
-            HandLandmarks hand = hands.get(handIdx);
-
-            // Map all 21 landmarks through the exact webcam viewport transformation
-            for (int i = 0; i < HandLandmarks.LANDMARK_COUNT; i++) {
-                lmPxScratch[i] = ox + Math.round(hand.getX(i) * dw);
-                lmPyScratch[i] = oy + Math.round(hand.getY(i) * dh);
-            }
-
-            // 1. Complete MediaPipe 21-keypoint skeleton: dark outer stroke for contrast
-            g2.setStroke(SKELETON_OUTER_STROKE);
-            g2.setColor(OUTLINE_DARK);
-            for (int[] conn : HandLandmarks.CONNECTIONS) {
-                g2.drawLine(lmPxScratch[conn[0]], lmPyScratch[conn[0]],
-                        lmPxScratch[conn[1]], lmPyScratch[conn[1]]);
-            }
-
-            // 2. Finger-distinguishable colored inner bone lines
-            g2.setStroke(SKELETON_INNER_STROKE);
-            for (int[] conn : HandLandmarks.CONNECTIONS) {
-                g2.setColor(getBoneColor(conn[0], conn[1]));
-                g2.drawLine(lmPxScratch[conn[0]], lmPyScratch[conn[0]],
-                        lmPxScratch[conn[1]], lmPyScratch[conn[1]]);
-            }
-
-            // 3. Thumb-to-index pinch connection line (landmarks 4 & 8)
-            int tx = lmPxScratch[HandLandmarks.THUMB_TIP];
-            int ty = lmPyScratch[HandLandmarks.THUMB_TIP];
-            int ix = lmPxScratch[HandLandmarks.INDEX_TIP];
-            int iy = lmPyScratch[HandLandmarks.INDEX_TIP];
-
-            if (handIdx == 0) {
-                boolean confirmedGreen = (primaryGesture == GestureState.PINCH_DETECTED
-                        || primaryGesture == GestureState.PINCH_HOLDING);
-                boolean confirmingYellow = (primaryGesture == GestureState.PINCH_CONFIRMING
-                        || primaryGesture == GestureState.RELEASE_CONFIRMING);
-                if (confirmedGreen || confirmingYellow) {
-                    g2.setStroke(PINCH_OUTER_STROKE);
-                    g2.setColor(OUTLINE_DARK);
-                    g2.drawLine(tx, ty, ix, iy);
-
-                    g2.setStroke(PINCH_ACTIVE_STROKE);
-                    g2.setColor(confirmedGreen ? INDICATOR_GREEN : INDICATOR_YELLOW);
-                    g2.drawLine(tx, ty, ix, iy);
-                } else {
-                    g2.setStroke(JOINT_RING_STROKE);
-                    g2.setColor(PALM_BONE_COLOR);
-                    g2.drawLine(tx, ty, ix, iy);
-                }
-            } else {
-                g2.setStroke(JOINT_RING_STROKE);
-                g2.setColor(BADGE_BORDER);
-                g2.drawLine(tx, ty, ix, iy);
-            }
-
-            // 4. Independent hand badge when two hands are visible
-            if (hands.size() > 1) {
-                int wx = lmPxScratch[HandLandmarks.WRIST];
-                int wy = lmPyScratch[HandLandmarks.WRIST] + 22;
-                String handTag = "HAND " + (handIdx + 1) + (handIdx == 0 ? " (ACTIVE)" : "");
-                g2.setFont(HAND_TAG_FONT);
-                int tagW = g2.getFontMetrics().stringWidth(handTag);
-                g2.setColor(LABEL_BG);
-                g2.fillRoundRect(wx - tagW / 2 - 6, wy - 12, tagW + 12, 16, 6, 6);
-                g2.setColor(handIdx == 0 ? INDEX_COLOR : MIDDLE_COLOR);
-                g2.drawRoundRect(wx - tagW / 2 - 6, wy - 12, tagW + 12, 16, 6, 6);
-                g2.setColor(Color.WHITE);
-                g2.drawString(handTag, wx - tagW / 2, wy);
-            }
-
-            // 5. All 21 landmarks: Wrist (0), Thumb (1-4), Index (5-8), Middle (9-12), Ring (13-16), Pinky (17-20)
-            g2.setFont(LANDMARK_NUM_FONT);
-            for (int i = 0; i < HandLandmarks.LANDMARK_COUNT; i++) {
-                int px = lmPxScratch[i];
-                int py = lmPyScratch[i];
-
-                boolean isFingertip = (i == 4 || i == 8 || i == 12 || i == 16 || i == 20);
-                boolean isWrist = (i == 0);
-                int r = isFingertip ? 9 : (isWrist ? 8 : 6);
-                Color dotColor = getLandmarkColor(i);
-
-                // High-contrast dark drop halo
-                g2.setColor(OUTLINE_DARK);
-                g2.fillOval(px - r - 2, py - r - 2, (r + 2) * 2, (r + 2) * 2);
-
-                // Colored landmark core
-                g2.setColor(dotColor);
-                g2.fillOval(px - r, py - r, r * 2, r * 2);
-
-                // Crisp ring highlight (thick white ring on wrist & fingertips, subtle ring on joints)
-                if (isFingertip || isWrist) {
-                    g2.setStroke(TIP_RING_STROKE);
-                    g2.setColor(Color.WHITE);
-                    g2.drawOval(px - r - 1, py - r - 1, (r + 1) * 2, (r + 1) * 2);
-                } else {
-                    g2.setStroke(JOINT_RING_STROKE);
-                    g2.setColor(Color.WHITE);
-                    g2.drawOval(px - r, py - r, r * 2, r * 2);
-                }
-
-                // Readable landmark numbers 0-20
-                if (showLandmarkNumbers) {
-                    String num = Integer.toString(i);
-                    int numW = (i >= 10) ? 14 : 8;
-                    int lx = px + r + 4;
-                    int ly = py + 4;
-                    g2.setColor(LABEL_BG);
-                    g2.fillRoundRect(lx - 2, ly - 11, numW + 4, 14, 4, 4);
-                    g2.setColor(Color.WHITE);
-                    g2.drawString(num, lx, ly);
-                }
-            }
-        }
-    }
-
     /**
-     * Resolves the state-driven midpoint indicator dot color name for diagnostics/UI.
+     * Resolves the virtual mouse button label for diagnostics/HUD.
      */
     public static String getIndicatorStateLabel(GestureState gesture) {
         if (gesture == null) {
-            return "WHITE (OPEN)";
+            return "RELEASED";
         }
         return switch (gesture) {
-            case PINCH_DETECTED, PINCH_HOLDING -> "GREEN (PINCH)";
-            case PINCH_CONFIRMING -> "YELLOW (PINCH CONFIRM)";
-            case RELEASE_CONFIRMING -> "YELLOW (RELEASE CONFIRM)";
-            case PINCH_RELEASED -> "WHITE (RELEASED)";
-            case NO_PINCH -> "WHITE (OPEN)";
+            case PINCH_DETECTED, PINCH_HOLDING -> "MOUSE DOWN (PINCH)";
+            case PINCH_CONFIRMING -> "CONFIRMING CLICK";
+            case RELEASE_CONFIRMING -> "CONFIRMING RELEASE";
+            case PINCH_RELEASED, NO_PINCH -> "MOUSE UP";
         };
-    }
-
-    /**
-     * Draws a high-contrast circular pinch indicator dot at the exact real-time midpoint
-     * between Thumb Tip (landmark 4) and Index Fingertip (landmark 8) using the mirrored
-     * webcam viewport transformation:
-     * <ul>
-     *   <li>{@code WHITE}: Open hand or confirmed 3-frame release (no active drag)</li>
-     *   <li>{@code YELLOW}: 3-frame pinch or release confirmation in progress</li>
-     *   <li>{@code BRIGHT GREEN}: Confirmed 3-frame pinch &amp; active drag</li>
-     * </ul>
-     */
-    private void drawPinchMidpointIndicator(
-            Graphics2D g2, int ox, int oy, int dw, int dh, HandTrackingResult tr
-    ) {
-        List<HandLandmarks> hands = tr.getHands();
-        if (hands.isEmpty()) {
-            return;
-        }
-        HandLandmarks primary = hands.get(0);
-        float midpointX = (primary.getThumbTipX() + primary.getIndexTipX()) * 0.5f;
-        float midpointY = (primary.getThumbTipY() + primary.getIndexTipY()) * 0.5f;
-
-        int mx = ox + Math.round(midpointX * dw);
-        int my = oy + Math.round(midpointY * dh);
-
-        GestureState gesture = tr.getGestureState();
-        Color dotColor;
-        Color glowColor = null;
-        if (gesture == GestureState.PINCH_DETECTED || gesture == GestureState.PINCH_HOLDING) {
-            dotColor = INDICATOR_GREEN;
-            glowColor = INDICATOR_GREEN_GLOW;
-        } else if (gesture == GestureState.PINCH_CONFIRMING || gesture == GestureState.RELEASE_CONFIRMING) {
-            dotColor = INDICATOR_YELLOW;
-            glowColor = INDICATOR_YELLOW_GLOW;
-        } else {
-            dotColor = INDICATOR_WHITE;
-        }
-
-        int radius = 11;
-
-        // Soft outer state glow during confirmation or confirmed green pinch
-        if (glowColor != null) {
-            int glowR = radius + 7;
-            g2.setColor(glowColor);
-            g2.fillOval(mx - glowR, my - glowR, glowR * 2, glowR * 2);
-        }
-
-        // High-contrast dark outline against bright webcam backgrounds
-        int borderR = radius + 3;
-        g2.setColor(OUTLINE_DARK);
-        g2.fillOval(mx - borderR, my - borderR, borderR * 2, borderR * 2);
-
-        // Solid state-driven midpoint dot (WHITE, YELLOW, or BRIGHT GREEN)
-        g2.setColor(dotColor);
-        g2.fillOval(mx - radius, my - radius, radius * 2, radius * 2);
-
-        // Crisp dark inner-border stroke for sharpness
-        g2.setStroke(INDICATOR_OUTLINE_STROKE);
-        g2.setColor(OUTLINE_DARK);
-        g2.drawOval(mx - radius - 1, my - radius - 1, (radius + 1) * 2, (radius + 1) * 2);
-    }
-
-    private void drawForegroundGestureBadge(Graphics2D g2, HandTrackingResult tr) {
-        String handStatus = tr.getHandStatus().getDisplayName();
-        String dotState = getIndicatorStateLabel(tr.getGestureState());
-        float pinchDist = tr.getNormalizedPinchDistance();
-        String distStr = pinchDist >= 0.0f ? String.format("%.2f", pinchDist) : "--";
-
-        String tipStr = "--";
-        if (tr.getHandCount() > 0) {
-            HandLandmarks hl = tr.getHands().get(0);
-            tipStr = String.format("(%.2f, %.2f)", hl.getIndexTipX(), hl.getIndexTipY());
-        }
-
-        String fpsStr = renderFps > 0.0 ? String.format("%.0f FPS", renderFps) : "--";
-        String handsStr = Integer.toString(tr.getHandCount());
-        String badge = String.format(
-                "HAND: %s (%s)  |  DOT: %s  |  DIST: %s  |  INDEX: %s  |  RENDER: %s",
-                handStatus, handsStr, dotState, distStr, tipStr, fpsStr);
-        g2.setFont(BADGE_FONT);
-        int textW = g2.getFontMetrics().stringWidth(badge);
-        g2.setColor(BADGE_BG);
-        g2.fillRoundRect(12, 10, textW + 20, 24, 8, 8);
-        GestureState gs = tr.getGestureState();
-        Color borderCol = (gs == GestureState.PINCH_DETECTED || gs == GestureState.PINCH_HOLDING)
-                ? INDICATOR_GREEN
-                : ((gs == GestureState.PINCH_CONFIRMING || gs == GestureState.RELEASE_CONFIRMING)
-                        ? INDICATOR_YELLOW : BADGE_BORDER);
-        g2.setColor(borderCol);
-        g2.drawRoundRect(12, 10, textW + 20, 24, 8, 8);
-        g2.setColor(Color.WHITE);
-        g2.drawString(badge, 22, 26);
     }
 
     private final class RenderCanvas extends JPanel {
@@ -847,14 +817,23 @@ public class Software3DRenderer extends JPanel {
             if (w <= 0 || h <= 0) {
                 return;
             }
-            // Lightweight blit on Swing EDT; synchronous fallback only if render loop is not running (e.g. headless snapshot test)
-            BufferedImage frame = presentedComposite;
-            if (frame == null || !running.get()) {
-                frame = renderCompositeFrame(w, h);
-                presentedComposite = frame;
+            BufferedImage backdrop = presentedComposite;
+            if (backdrop == null || !running.get() || backdrop.getWidth() != w || backdrop.getHeight() != h) {
+                backdrop = renderBackdropComposite(w, h);
+                presentedComposite = backdrop;
             }
-            if (frame != null) {
-                g.drawImage(frame, 0, 0, w, h, null);
+            if (backdrop != null) {
+                g.drawImage(backdrop, 0, 0, w, h, null);
+            }
+            // Draw virtual mouse cursor live on EDT for instant zero-lag response
+            if (virtualCursorVisible) {
+                Graphics2D g2 = (Graphics2D) g.create();
+                try {
+                    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    drawVirtualMouseCursor(g2, w, h);
+                } finally {
+                    g2.dispose();
+                }
             }
         }
     }

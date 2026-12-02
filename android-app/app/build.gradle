@@ -1,0 +1,90 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.archess.android'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.archess.android"
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName "1.0.0"
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        coreLibraryDesugaringEnabled true
+    }
+
+    sourceSets {
+        main {
+            java {
+                srcDirs = ['src/main/java', '../../src/main/java']
+                exclude 'com/archess/Main.java'
+                exclude 'com/archess/camera/**'
+                exclude 'com/archess/ui/**'
+                exclude 'com/archess/graphics/*.java'
+                exclude 'com/archess/graphics/software/Software3DRenderer.java'
+                exclude 'com/archess/handtracking/HandDetector.java'
+                exclude 'com/archess/handtracking/HandTracker.java'
+            }
+            assets {
+                srcDirs = ['src/main/assets', '../../src/main/resources']
+            }
+        }
+        test {
+            java {
+                srcDirs = ['src/test/java']
+            }
+            resources {
+                srcDirs = ['../../src/main/resources']
+            }
+        }
+    }
+
+    androidResources {
+        noCompress += ['onnx']
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.3'
+
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+
+    def camerax_version = "1.4.0"
+    implementation "androidx.camera:camera-core:${camerax_version}"
+    implementation "androidx.camera:camera-camera2:${camerax_version}"
+    implementation "androidx.camera:camera-lifecycle:${camerax_version}"
+    implementation "androidx.camera:camera-view:${camerax_version}"
+
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.19.2'
+    implementation 'com.google.ar:core:1.57.0'
+
+    testImplementation 'junit:junit:4.13.2'
+}

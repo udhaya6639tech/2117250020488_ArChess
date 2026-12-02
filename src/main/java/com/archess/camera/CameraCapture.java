@@ -45,6 +45,7 @@ public class CameraCapture {
     private byte[] cachedSourceBytes;
 
     private volatile Consumer<Mat> rawFrameConsumer;
+    private volatile boolean backgroundOnly = true;
     private Thread captureThread;
     private volatile double cameraFps = 0.0;
     private long lastFrameTimeNs = 0L;
@@ -56,6 +57,18 @@ public class CameraCapture {
      */
     public CameraCapture(CameraManager cameraManager) {
         this.cameraManager = cameraManager;
+    }
+
+    /**
+     * Configures whether webcam capture runs silently in the background without
+     * converting or delivering video preview images to the UI.
+     */
+    public void setBackgroundOnly(boolean backgroundOnly) {
+        this.backgroundOnly = backgroundOnly;
+    }
+
+    public boolean isBackgroundOnly() {
+        return backgroundOnly;
     }
 
     /**
@@ -213,15 +226,17 @@ public class CameraCapture {
                     consumer.accept(rawMat);
                 }
 
-                BufferedImage frameImage = matToBufferedImage(rawMat, bgrMat);
-                if (frameImage != null && listener != null && uiFramePending.compareAndSet(false, true)) {
-                    SwingUtilities.invokeLater(() -> {
-                        try {
-                            listener.onFrameCaptured(frameImage);
-                        } finally {
-                            uiFramePending.set(false);
-                        }
-                    });
+                if (!backgroundOnly) {
+                    BufferedImage frameImage = matToBufferedImage(rawMat, bgrMat);
+                    if (frameImage != null && listener != null && uiFramePending.compareAndSet(false, true)) {
+                        SwingUtilities.invokeLater(() -> {
+                            try {
+                                listener.onFrameCaptured(frameImage);
+                            } finally {
+                                uiFramePending.set(false);
+                            }
+                        });
+                    }
                 }
             }
         } catch (Exception ex) {

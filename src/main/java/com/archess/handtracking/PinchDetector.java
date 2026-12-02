@@ -15,6 +15,8 @@ public class PinchDetector {
 
     public static final int DEFAULT_PINCH_CONFIRM_FRAMES = 3;
     public static final int DEFAULT_RELEASE_CONFIRM_FRAMES = 3;
+    public static final int DEFAULT_POST_RELEASE_COOLDOWN_FRAMES = 3;
+    public static final float MAX_PINCH_START_CURSOR_SPEED = 0.065f;
 
     // Retained alias constants for external inspection
     public static final float PINCH_START_THRESHOLD = DEFAULT_PINCH_START_THRESHOLD;
@@ -24,10 +26,13 @@ public class PinchDetector {
     private float pinchReleaseThreshold = DEFAULT_PINCH_RELEASE_THRESHOLD;
     private int requiredPinchFrames = DEFAULT_PINCH_CONFIRM_FRAMES;
     private int requiredReleaseFrames = DEFAULT_RELEASE_CONFIRM_FRAMES;
+    private int postReleaseCooldownFrames = DEFAULT_POST_RELEASE_COOLDOWN_FRAMES;
 
     private boolean pinchActive = false;
     private int consecutivePinchFrames = 0;
     private int consecutiveReleaseFrames = 0;
+    private int postReleaseCooldownRemaining = 0;
+    private float smoothedPalmSize = -1.0f;
     private float lastNormalizedDistance = -1.0f;
 
     /**
@@ -45,17 +50,43 @@ public class PinchDetector {
      * </ul>
      */
     public synchronized GestureState update(HandLandmarks hand) {
+        return update(hand, 0.0f);
+    }
+
+    /**
+     * Evaluates the next gesture state from the current hand landmarks and normalized
+     * fingertip cursor speed (per frame), suppressing accidental pinches during rapid motion
+     * or immediately after a release, while keeping {@link #lastNormalizedDistance} current.
+     */
+    public synchronized GestureState update(HandLandmarks hand, float cursorSpeed) {
         if (hand == null) {
             reset();
             return GestureState.NO_PINCH;
         }
 
+        float rawPalm = hand.getPalmSize();
+        if (smoothedPalmSize <= 0.0f) {
+            smoothedPalmSize = rawPalm;
+        } else {
+            float clampedPalm = Math.max(smoothedPalmSize * 0.75f, Math.min(smoothedPalmSize * 1.35f, rawPalm));
+            smoothedPalmSize = smoothedPalmSize * 0.35f + clampedPalm * 0.65f;
+        }
+
         float tipDist = hand.distance2D(HandLandmarks.THUMB_TIP, HandLandmarks.INDEX_TIP);
-        float normalizedDist = tipDist / hand.getPalmSize();
+        float normalizedDist = tipDist / Math.max(0.001f, smoothedPalmSize);
         this.lastNormalizedDistance = normalizedDist;
 
         if (!pinchActive) {
             consecutiveReleaseFrames = 0;
+            if (postReleaseCooldownRemaining > 0) {
+                postReleaseCooldownRemaining--;
+                consecutivePinchFrames = 0;
+                return GestureState.NO_PINCH;
+            }
+            if (cursorSpeed > MAX_PINCH_START_CURSOR_SPEED) {
+                consecutivePinchFrames = 0;
+                return GestureState.NO_PINCH;
+            }
             if (normalizedDist <= pinchStartThreshold) {
                 consecutivePinchFrames++;
                 if (consecutivePinchFrames >= requiredPinchFrames) {
@@ -69,11 +100,13 @@ public class PinchDetector {
                 return GestureState.NO_PINCH;
             }
         } else {
+            postReleaseCooldownRemaining = 0;
             if (normalizedDist >= pinchReleaseThreshold) {
                 consecutiveReleaseFrames++;
                 if (consecutiveReleaseFrames >= requiredReleaseFrames) {
                     pinchActive = false;
                     consecutivePinchFrames = 0;
+                    postReleaseCooldownRemaining = postReleaseCooldownFrames;
                     return GestureState.PINCH_RELEASED;
                 }
                 return GestureState.RELEASE_CONFIRMING;
@@ -127,7 +160,17 @@ public class PinchDetector {
         pinchActive = false;
         consecutivePinchFrames = 0;
         consecutiveReleaseFrames = 0;
+        postReleaseCooldownRemaining = 0;
+        smoothedPalmSize = -1.0f;
         lastNormalizedDistance = -1.0f;
+    }
+
+    public synchronized void setPostReleaseCooldownFrames(int frames) {
+        this.postReleaseCooldownFrames = Math.max(0, Math.min(10, frames));
+    }
+
+    public synchronized int getPostReleaseCooldownFrames() {
+        return postReleaseCooldownFrames;
     }
 
     public synchronized boolean isPinchActive() {

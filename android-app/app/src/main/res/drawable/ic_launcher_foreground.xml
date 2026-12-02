@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized AR chess knight + cyan reticle ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2.8"
+        android:pathData="M54,22 A32,32 0 1,1 53.9,22 Z" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:strokeColor="#090D18"
+        android:strokeWidth="1.4"
+        android:pathData="M36,78 L72,78 L70,71 L38,71 Z M40,71 C40,59 46,52 50,49 L41,51 L38,44 L48,35 L50,29 L56,33 C64,34 70,42 70,52 C70,60 66,66 64,71 Z" />
+    <path
+        android:fillColor="#22FF66"
+        android:pathData="M73,31 A4,4 0 1,1 72.9,31 Z" />
+</vector>

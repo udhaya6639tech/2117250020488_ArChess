@@ -29,17 +29,18 @@ import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 
 /**
- * Embedded AR CHESS gameplay &amp; webcam workspace panel hosted directly inside
+ * Embedded AR CHESS gameplay workspace panel hosted directly inside
  * the single main {@link WelcomeFrame} window (strict single-window architecture):
  * <ul>
- *   <li>Top-down 3D chessboard &amp; 32 pieces ({@link Software3DRenderer})</li>
- *   <li>Embedded live OpenCV webcam background when Start Camera is clicked</li>
- *   <li>ONNX 21-landmark hand skeleton, WHITE/YELLOW/GREEN midpoint pinch indicator, and move validation</li>
+ *   <li>3D chessboard &amp; 32 pieces ({@link Software3DRenderer})</li>
+ *   <li>Hidden background OpenCV webcam tracking index fingertip as a virtual mouse cursor</li>
+ *   <li>Pinch-to-click-and-drag and physical laptop mouse fallback</li>
  *   <li>Full chess rules engine ({@link ChessGame}), {@link StatusHUD}, and {@link DiagnosticPanel}</li>
  * </ul>
  */
 public class GameFrame extends JPanel
-        implements CameraCapture.CaptureListener, OpenGLCanvas.GraphicsListener, HandTracker.TrackingListener {
+        implements CameraCapture.CaptureListener, OpenGLCanvas.GraphicsListener,
+        HandTracker.TrackingListener, Software3DRenderer.PointerListener {
 
     private static final long serialVersionUID = 1L;
     private static final Logger LOGGER = Logger.getLogger(GameFrame.class.getName());
@@ -71,11 +72,21 @@ public class GameFrame extends JPanel
 
     private Software3DRenderer software3DRenderer;
 
+    private static final float PIECE_SELECT_BORDER_SNAP = 0.18f;
+    private static final float DROP_TARGET_BORDER_SNAP = 0.15f;
+    private static final float CLICK_DRAG_DEADZONE_WORLD = 0.22f;
+
     private int selectedFile = -1;
     private int selectedRank = -1;
     private ChessPiece selectedPiece = null;
     private List<ChessMove> activeLegalMoves = List.of();
     private boolean dragging = false;
+    private boolean virtualMouseButtonDown = false;
+    private boolean selectedByClickIdle = false;
+    private float pressWorldX = 0.0f;
+    private float pressWorldZ = 0.0f;
+    private volatile boolean cameraViewVisible = false;
+    private volatile boolean cameraErrorActive = false;
 
     public GameFrame(WelcomeFrame welcomeFrame) {
         this(welcomeFrame, OpenGLCanvas::new);
@@ -88,6 +99,7 @@ public class GameFrame extends JPanel
 
         this.welcomeFrame = welcomeFrame;
         this.openGLCanvas = createOpenGLCanvasSafely(canvasFactory);
+        this.cameraCapture.setBackgroundOnly(true);
         this.cameraCapture.setRawFrameConsumer(handTracker::submitFrame);
 
         this.shutdownHook = new Thread(this::releaseAllResources, "ARChess-ResourceCleanup");
@@ -101,7 +113,7 @@ public class GameFrame extends JPanel
         );
         this.diagnosticPanel.setVisible(DIAGNOSTICS_ENABLED);
         this.cameraControls = new CameraControls(
-                e -> startCamera(),
+                e -> toggleCameraView(),
                 e -> stopCamera(),
                 e -> undoMove(),
                 e -> restartGame(),
@@ -129,6 +141,7 @@ public class GameFrame extends JPanel
             viewportCardContainer.add(openGLCanvas, BorderLayout.CENTER);
         } else {
             this.software3DRenderer = new Software3DRenderer();
+            this.software3DRenderer.setPointerListener(this);
             viewportCardContainer.add(software3DRenderer, BorderLayout.CENTER);
         }
 
@@ -147,7 +160,8 @@ public class GameFrame extends JPanel
     }
 
     /**
-     * Starts the embedded 3D render loop when this panel becomes active inside the main window.
+     * Starts the 3D render loop and automatically launches the hidden background webcam
+     * for finger-controlled virtual mouse tracking.
      */
     public void activateView() {
         if (openGLCanvas != null) {
@@ -155,6 +169,7 @@ public class GameFrame extends JPanel
         } else if (software3DRenderer != null) {
             software3DRenderer.startRenderLoop();
         }
+        startCamera();
     }
 
     public Container getContentPane() {
@@ -195,6 +210,7 @@ public class GameFrame extends JPanel
 
     public synchronized void stopCamera() {
         cameraStarting.set(false);
+        virtualMouseButtonDown = false;
         cameraCapture.stopCapture();
         handTracker.stop();
         clearSelectionState();
@@ -205,6 +221,45 @@ public class GameFrame extends JPanel
             software3DRenderer.clearCameraOverlay();
         }
         applyStoppedCameraUi();
+    }
+
+    /**
+     * Toggles CAMERA VIEW visibility [ON / OFF] without stopping or interrupting
+     * background webcam capture, ONNX inference, or virtual mouse tracking.
+     */
+    public void toggleCameraView() {
+        setCameraViewVisible(!cameraViewVisible);
+    }
+
+    public synchronized void setCameraViewVisible(boolean visible) {
+        this.cameraViewVisible = visible;
+        cameraCapture.setBackgroundOnly(!visible);
+        if (software3DRenderer != null) {
+            software3DRenderer.setCameraViewVisible(visible);
+        }
+        cameraControls.setCameraViewVisible(visible);
+        if (visible && !cameraCapture.isRunning() && !cameraStarting.get()) {
+            startCamera();
+        }
+        updateCameraStatusLabels();
+    }
+
+    public boolean isCameraViewVisible() {
+        return cameraViewVisible;
+    }
+
+    private void updateCameraStatusLabels() {
+        if (cameraErrorActive && !cameraCapture.isRunning()) {
+            statusHud.setCameraState("CAMERA ERROR", ACCENT_RED);
+            statusPanel.setStatus("CAMERA ERROR | PHYSICAL MOUSE FALLBACK ACTIVE", ACCENT_RED);
+            return;
+        }
+        if (cameraCapture.isRunning()) {
+            String msg = cameraViewVisible ? "CAMERA VIEW VISIBLE" : "CAMERA RUNNING IN BACKGROUND";
+            statusHud.setCameraState(msg, cameraViewVisible ? ACCENT_CYAN : ACCENT_EMERALD);
+            statusPanel.setStatus(msg + " | FINGER VIRTUAL MOUSE ACTIVE",
+                    cameraViewVisible ? ACCENT_CYAN : ACCENT_EMERALD);
+        }
     }
 
     public void toggleDiagnostics() {
@@ -287,23 +342,25 @@ public class GameFrame extends JPanel
     @Override
     public void onCameraConnected(int width, int height) {
         cameraStarting.set(false);
+        cameraErrorActive = false;
         if (!isDisplayable()) {
             return;
         }
         cameraControls.getStartCameraButton().setEnabled(false);
         cameraControls.getStopCameraButton().setEnabled(true);
-        statusHud.setCameraState("ON (" + width + "x" + height + ")", ACCENT_EMERALD);
+        cameraCapture.setBackgroundOnly(!cameraViewVisible);
+        if (software3DRenderer != null) {
+            software3DRenderer.setCameraViewVisible(cameraViewVisible);
+        }
+        cameraControls.setCameraViewVisible(cameraViewVisible);
         diagnosticPanel.setCameraActive(true);
-        statusPanel.setStatus("CAMERA ON (" + width + " x " + height + ") | HAND TRACKING ACTIVE", ACCENT_EMERALD);
+        updateCameraStatusLabels();
     }
 
     @Override
     public void onFrameCaptured(BufferedImage frame) {
-        if (!isDisplayable()) {
+        if (!isDisplayable() || !cameraViewVisible) {
             return;
-        }
-        if (openGLCanvas != null) {
-            openGLCanvas.updateCameraBackground(frame);
         }
         if (software3DRenderer != null) {
             software3DRenderer.updateCameraFrame(frame);
@@ -313,9 +370,16 @@ public class GameFrame extends JPanel
     @Override
     public void onCameraStopped() {
         cameraStarting.set(false);
+        cameraViewVisible = false;
+        virtualMouseButtonDown = false;
         if (!isDisplayable()) {
             return;
         }
+        if (software3DRenderer != null) {
+            software3DRenderer.setCameraViewVisible(false);
+            software3DRenderer.updateVirtualCursor(false, 0.5f, 0.5f, false);
+        }
+        cameraControls.setCameraViewVisible(false);
         if (dragging || selectedPiece != null) {
             clearSelectionState();
             syncInteractionToRenderers(0.0f, 0.0f);
@@ -327,10 +391,18 @@ public class GameFrame extends JPanel
     @Override
     public void onCameraError(String errorDetail) {
         cameraStarting.set(false);
+        cameraErrorActive = true;
+        cameraViewVisible = false;
+        virtualMouseButtonDown = false;
         if (!isDisplayable()) {
             return;
         }
         handTracker.stop();
+        if (software3DRenderer != null) {
+            software3DRenderer.setCameraViewVisible(false);
+            software3DRenderer.updateVirtualCursor(false, 0.5f, 0.5f, false);
+        }
+        cameraControls.setCameraViewVisible(false);
         if (dragging || selectedPiece != null) {
             clearSelectionState();
             syncInteractionToRenderers(0.0f, 0.0f);
@@ -338,9 +410,9 @@ public class GameFrame extends JPanel
         }
         cameraControls.getStartCameraButton().setEnabled(true);
         cameraControls.getStopCameraButton().setEnabled(false);
-        statusHud.setCameraState("ERROR", ACCENT_RED);
-        statusHud.setPieceAndAction("NO PIECE SELECTED", TEXT_MUTED, "CAMERA ERROR", ACCENT_RED);
-        statusPanel.setStatus("CAMERA ERROR: " + errorDetail, ACCENT_RED);
+        statusHud.setCameraState("CAMERA ERROR", ACCENT_RED);
+        statusHud.setPieceAndAction("NO PIECE SELECTED", TEXT_MUTED, "PHYSICAL MOUSE READY", ACCENT_CYAN);
+        statusPanel.setStatus("CAMERA ERROR (" + errorDetail + ") | PHYSICAL MOUSE FALLBACK ACTIVE", ACCENT_RED);
     }
 
     // --- OpenGLCanvas.GraphicsListener ---
@@ -362,12 +434,263 @@ public class GameFrame extends JPanel
         LOGGER.log(Level.SEVERE, "OpenGL runtime error: {0}", errorMessage);
         statusHud.setModeText(Software3DRenderer.MODE_STATUS_TEXT, ACCENT_CYAN);
         this.software3DRenderer = new Software3DRenderer();
+        this.software3DRenderer.setPointerListener(this);
         viewportCardContainer.removeAll();
         viewportCardContainer.add(software3DRenderer, BorderLayout.CENTER);
         viewportCardContainer.revalidate();
         viewportCardContainer.repaint();
         software3DRenderer.startRenderLoop();
         syncBoardViews();
+    }
+
+    // --- Software3DRenderer.PointerListener (shared by Virtual Mouse & Physical Mouse) ---
+
+    @Override
+    public void onPointerMove(float normX, float normY) {
+        float[] mapped = mapNormalizedPoint(normX, normY);
+        int fileIdx = (int) mapped[0];
+        int rankIdx = (int) mapped[1];
+        if (software3DRenderer != null) {
+            software3DRenderer.setHoverSquare(fileIdx, rankIdx);
+            software3DRenderer.requestCanvasRepaint();
+        }
+    }
+
+    @Override
+    public void onPointerLeftDown(float normX, float normY) {
+        float[] mapped = mapNormalizedPoint(normX, normY);
+        int fileIdx = (int) mapped[0];
+        int rankIdx = (int) mapped[1];
+        float worldX = mapped[2];
+        float worldZ = mapped[3];
+        if (software3DRenderer != null) {
+            software3DRenderer.setHoverSquare(fileIdx, rankIdx);
+        }
+
+        if (selectedPiece != null && !dragging && selectedByClickIdle) {
+            if (fileIdx == selectedFile && rankIdx == selectedRank) {
+                clearSelectionState();
+                syncInteractionToRenderers(0.0f, 0.0f);
+                diagnosticPanel.setInteractionValues("NONE", false);
+                diagnosticPanel.setReleaseStatus("DESELECTED", false);
+                statusHud.setPieceAndAction("NO PIECE SELECTED", TEXT_MUTED, "DESELECTED", ACCENT_CYAN);
+                return;
+            }
+            ChessPiece directHoverPiece = chessGame.getPiece(fileIdx, rankIdx);
+            boolean clickedAnotherFriendlyPiece = directHoverPiece != null
+                    && directHoverPiece.getColor() == chessGame.getCurrentTurn()
+                    && !isLegalDestination(fileIdx, rankIdx);
+            if (!clickedAnotherFriendlyPiece) {
+                int[] resolvedLegal = resolveLegalDestinationSquare(fileIdx, rankIdx, worldX, worldZ);
+                if (resolvedLegal != null) {
+                    commitOrRejectMove(resolvedLegal[0], resolvedLegal[1]);
+                    return;
+                }
+            }
+        }
+
+        if (dragging && selectedPiece != null) {
+            return;
+        }
+
+        int[] pickSquare = resolveSelectablePieceSquare(fileIdx, rankIdx, worldX, worldZ);
+        if (pickSquare != null) {
+            int pickFile = pickSquare[0];
+            int pickRank = pickSquare[1];
+            ChessPiece candidate = chessGame.getPiece(pickFile, pickRank);
+            if (candidate != null && candidate.getColor() == chessGame.getCurrentTurn()) {
+                this.selectedFile = pickFile;
+                this.selectedRank = pickRank;
+                this.selectedPiece = candidate;
+                this.activeLegalMoves = chessGame.getLegalMovesFrom(pickFile, pickRank);
+                this.dragging = true;
+                this.selectedByClickIdle = false;
+                this.pressWorldX = worldX;
+                this.pressWorldZ = worldZ;
+                if (software3DRenderer != null) {
+                    software3DRenderer.setHoverSquare(pickFile, pickRank);
+                }
+                syncInteractionToRenderers(worldX, worldZ);
+                diagnosticPanel.setInteractionValues(candidate.getDisplayName(), true);
+                diagnosticPanel.setReleaseStatus("MOUSE DOWN", true);
+                statusHud.setPieceAndAction(candidate.getDisplayName(), ACCENT_EMERALD, "PIECE SELECTED", ACCENT_CYAN);
+                return;
+            }
+        }
+
+        ChessPiece directPiece = chessGame.getPiece(fileIdx, rankIdx);
+        clearSelectionState();
+        syncInteractionToRenderers(0.0f, 0.0f);
+        diagnosticPanel.setInteractionValues("NONE", false);
+        diagnosticPanel.setReleaseStatus("--", false);
+        statusHud.setPieceAndAction("NO PIECE SELECTED", TEXT_MUTED,
+                (directPiece != null) ? "OPPONENT PIECE" : "EMPTY SQUARE", ACCENT_AMBER);
+    }
+
+    @Override
+    public void onPointerLeftDrag(float normX, float normY) {
+        float[] mapped = mapNormalizedPoint(normX, normY);
+        int fileIdx = (int) mapped[0];
+        int rankIdx = (int) mapped[1];
+        float worldX = mapped[2];
+        float worldZ = mapped[3];
+        if (software3DRenderer != null) {
+            software3DRenderer.setHoverSquare(fileIdx, rankIdx);
+        }
+        if (dragging && selectedPiece != null) {
+            syncInteractionToRenderers(worldX, worldZ);
+            diagnosticPanel.setInteractionValues(selectedPiece.getDisplayName(), true);
+            diagnosticPanel.setReleaseStatus("DRAGGING", true);
+            statusHud.setPieceAndAction(selectedPiece.getDisplayName(), ACCENT_EMERALD,
+                    "DRAGGING " + selectedPiece.getDisplayName(), ACCENT_CYAN);
+        }
+    }
+
+    @Override
+    public void onPointerLeftUp(float normX, float normY) {
+        float[] mapped = mapNormalizedPoint(normX, normY);
+        int fileIdx = (int) mapped[0];
+        int rankIdx = (int) mapped[1];
+        float worldX = mapped[2];
+        float worldZ = mapped[3];
+        if (software3DRenderer != null) {
+            software3DRenderer.setHoverSquare(fileIdx, rankIdx);
+        }
+        if (selectedPiece != null && dragging) {
+            if (fileIdx == selectedFile && rankIdx == selectedRank) {
+                keepPieceSelectedIdle();
+                return;
+            }
+            int[] resolvedLegal = resolveLegalDestinationSquare(fileIdx, rankIdx, worldX, worldZ);
+            if (resolvedLegal != null) {
+                commitOrRejectMove(resolvedLegal[0], resolvedLegal[1]);
+                return;
+            }
+            if (Math.hypot(worldX - pressWorldX, worldZ - pressWorldZ) < CLICK_DRAG_DEADZONE_WORLD) {
+                // Minor border tremor right around the pinched piece counts as click-select, not an illegal move
+                keepPieceSelectedIdle();
+                return;
+            }
+            commitOrRejectMove(fileIdx, rankIdx);
+        } else {
+            diagnosticPanel.setInteractionValues(selectedPiece != null ? selectedPiece.getDisplayName() : "NONE", false);
+        }
+    }
+
+    private void keepPieceSelectedIdle() {
+        this.dragging = false;
+        this.selectedByClickIdle = true;
+        syncInteractionToRenderers(0.0f, 0.0f);
+        diagnosticPanel.setInteractionValues(selectedPiece.getDisplayName(), false);
+        diagnosticPanel.setReleaseStatus("SELECTED", true);
+        statusHud.setPieceAndAction(selectedPiece.getDisplayName(), ACCENT_EMERALD,
+                "READY (CLICK TARGET OR SAME SQUARE TO DESELECT)", ACCENT_CYAN);
+    }
+
+    private int[] resolveSelectablePieceSquare(int fileIdx, int rankIdx, float worldX, float worldZ) {
+        ChessPiece direct = chessGame.getPiece(fileIdx, rankIdx);
+        if (direct != null) {
+            return (direct.getColor() == chessGame.getCurrentTurn())
+                    ? new int[]{fileIdx, rankIdx}
+                    : null;
+        }
+        ChessPiece.Color turn = chessGame.getCurrentTurn();
+        int bestFile = -1;
+        int bestRank = -1;
+        float bestDistSq = Float.MAX_VALUE;
+        for (int df = -1; df <= 1; df++) {
+            for (int dr = -1; dr <= 1; dr++) {
+                if (df == 0 && dr == 0) {
+                    continue;
+                }
+                int nf = fileIdx + df;
+                int nr = rankIdx + dr;
+                if (nf < 0 || nf >= 8 || nr < 0 || nr >= 8) {
+                    continue;
+                }
+                ChessPiece neighbor = chessGame.getPiece(nf, nr);
+                if (neighbor != null && neighbor.getColor() == turn
+                        && isWithinSquareSnap(nf, nr, worldX, worldZ, PIECE_SELECT_BORDER_SNAP)) {
+                    float distSq = distanceSqToSquareCenter(nf, nr, worldX, worldZ);
+                    if (distSq < bestDistSq) {
+                        bestDistSq = distSq;
+                        bestFile = nf;
+                        bestRank = nr;
+                    }
+                }
+            }
+        }
+        return (bestFile >= 0) ? new int[]{bestFile, bestRank} : null;
+    }
+
+    private int[] resolveLegalDestinationSquare(int fileIdx, int rankIdx, float worldX, float worldZ) {
+        if (isLegalDestination(fileIdx, rankIdx)) {
+            return new int[]{fileIdx, rankIdx};
+        }
+        int bestFile = -1;
+        int bestRank = -1;
+        float bestDistSq = Float.MAX_VALUE;
+        for (ChessMove move : activeLegalMoves) {
+            int tf = move.getToFile();
+            int tr = move.getToRank();
+            if (isWithinSquareSnap(tf, tr, worldX, worldZ, DROP_TARGET_BORDER_SNAP)) {
+                float distSq = distanceSqToSquareCenter(tf, tr, worldX, worldZ);
+                if (distSq < bestDistSq) {
+                    bestDistSq = distSq;
+                    bestFile = tf;
+                    bestRank = tr;
+                }
+            }
+        }
+        return (bestFile >= 0) ? new int[]{bestFile, bestRank} : null;
+    }
+
+    private static boolean isWithinSquareSnap(int fileIdx, int rankIdx, float worldX, float worldZ, float snap) {
+        float cx = fileIdx - 3.5f;
+        float cz = 3.5f - rankIdx;
+        return Math.abs(worldX - cx) <= 0.5f + snap && Math.abs(worldZ - cz) <= 0.5f + snap;
+    }
+
+    private static float distanceSqToSquareCenter(int fileIdx, int rankIdx, float worldX, float worldZ) {
+        float dx = worldX - (fileIdx - 3.5f);
+        float dz = worldZ - (3.5f - rankIdx);
+        return dx * dx + dz * dz;
+    }
+
+    private void commitOrRejectMove(int toFile, int toRank) {
+        String pieceName = selectedPiece.getDisplayName();
+        int fromF = selectedFile;
+        int fromR = selectedRank;
+        boolean moved = chessGame.tryMove(fromF, fromR, toFile, toRank);
+        clearSelectionState();
+        syncBoardViews();
+        diagnosticPanel.setInteractionValues("NONE", false);
+        diagnosticPanel.setReleaseStatus(moved ? "SUCCESS" : "ILLEGAL MOVE", moved);
+        if (moved) {
+            statusHud.setPieceAndAction(pieceName, ACCENT_EMERALD, "MOVE SUCCESSFUL", ACCENT_EMERALD);
+        } else {
+            statusHud.setPieceAndAction(pieceName, ACCENT_AMBER, "ILLEGAL MOVE – RESTORED", ACCENT_RED);
+        }
+    }
+
+    private boolean isLegalDestination(int fileIdx, int rankIdx) {
+        for (ChessMove m : activeLegalMoves) {
+            if (m.getToFile() == fileIdx && m.getToRank() == rankIdx) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private float[] mapNormalizedPoint(float nx, float ny) {
+        if (software3DRenderer != null) {
+            return software3DRenderer.mapScreenToBoard(nx, ny);
+        }
+        int f = clampIndex((int) Math.floor(nx * 8.0f));
+        int r = clampIndex(7 - (int) Math.floor(ny * 8.0f));
+        float wx = (nx - 0.5f) * 8.0f * Chessboard3D.SQUARE_SIZE;
+        float wz = (ny - 0.5f) * 8.0f * Chessboard3D.SQUARE_SIZE;
+        return new float[]{f, r, wx, wz};
     }
 
     // --- HandTracker.TrackingListener ---
@@ -382,16 +705,12 @@ public class GameFrame extends JPanel
     }
 
     /**
-     * Processes a hand-tracking snapshot on the Swing EDT to drive pinch selection,
-     * smoothed piece dragging, and validated chess moves.
+     * Converts finger-tracking updates into virtual mouse cursor movement and
+     * single-edge left mouse button DOWN / DRAG / UP events.
      */
     public void handleTrackingResult(HandTrackingResult result) {
         if (result == null) {
             return;
-        }
-        if (DIAGNOSTICS_ENABLED) {
-            LOGGER.info("[Pipeline 9-10] GameFrame tracking callback ts=" + result.getTimestampNanos()
-                    + " status=" + result.getHandStatus() + " gesture=" + result.getGestureState());
         }
         if (software3DRenderer != null) {
             software3DRenderer.updateTracking(result);
@@ -414,14 +733,16 @@ public class GameFrame extends JPanel
                 gesture.getDisplayName(), gestureColor, result.getHandCount());
 
         if (handStatus == HandStatus.HAND_LOST || handStatus == HandStatus.HAND_NOT_DETECTED) {
+            virtualMouseButtonDown = false;
             if (software3DRenderer != null) {
+                software3DRenderer.updateVirtualCursor(false, 0.5f, 0.5f, false);
                 software3DRenderer.setHoverSquare(-1, -1);
             }
             diagnosticPanel.setTrackingValues(
                     handStatus == HandStatus.HAND_LOST ? "LOST" : "NOT DETECTED", handColor,
                     0, -1.0f, 0, "--, --", "--, --", -1.0f,
                     result.getPinchStartThreshold(), result.getPinchReleaseThreshold(),
-                    "IDLE", TEXT_MUTED,
+                    "HIDDEN", TEXT_MUTED,
                     0, result.getRequiredPinchFrames(),
                     0, result.getRequiredReleaseFrames(),
                     "--"
@@ -437,7 +758,7 @@ public class GameFrame extends JPanel
                 diagnosticPanel.setInteractionValues("NONE", false);
                 diagnosticPanel.setReleaseStatus("CANCELLED", false);
                 statusHud.setPieceAndAction("NO PIECE SELECTED", TEXT_MUTED,
-                        (handStatus == HandStatus.HAND_LOST) ? "HAND LOST – CANCELLED" : "READY", ACCENT_AMBER);
+                        (handStatus == HandStatus.HAND_LOST) ? "TRACKING LOST – CANCELLED" : "READY", ACCENT_AMBER);
             }
             return;
         }
@@ -445,6 +766,10 @@ public class GameFrame extends JPanel
         if (!result.hasCursor()
                 || !Float.isFinite(result.getSmoothedIndexX())
                 || !Float.isFinite(result.getSmoothedIndexY())) {
+            virtualMouseButtonDown = false;
+            if (software3DRenderer != null) {
+                software3DRenderer.updateVirtualCursor(false, 0.5f, 0.5f, false);
+            }
             if (dragging || selectedPiece != null) {
                 clearSelectionState();
                 syncInteractionToRenderers(0.0f, 0.0f);
@@ -457,144 +782,84 @@ public class GameFrame extends JPanel
 
         float nx = result.getSmoothedIndexX();
         float ny = result.getSmoothedIndexY();
-        int fileIdx;
-        int rankIdx;
-        float worldX;
-        float worldZ;
-        if (software3DRenderer != null) {
-            float[] mapped = software3DRenderer.mapFingertipToBoard(nx, ny);
-            fileIdx = (int) mapped[0];
-            rankIdx = (int) mapped[1];
-            worldX = mapped[2];
-            worldZ = mapped[3];
-            software3DRenderer.setHoverSquare(fileIdx, rankIdx);
-        } else {
-            fileIdx = clampIndex((int) Math.floor(nx * 8.0f));
-            rankIdx = clampIndex(7 - (int) Math.floor(ny * 8.0f));
-            worldX = (nx - 0.5f) * 8.0f * Chessboard3D.SQUARE_SIZE;
-            worldZ = (ny - 0.5f) * 8.0f * Chessboard3D.SQUARE_SIZE;
-        }
-        String squareCoord = "" + (char) ('A' + fileIdx) + (rankIdx + 1);
-        String thumbStr = result.getHands().isEmpty() ? "--, --"
-                : String.format("%.3f, %.3f", result.getHands().get(0).getThumbTipX(), result.getHands().get(0).getThumbTipY());
-        String indexStr = String.format("%.3f, %.3f", nx, ny);
-        float conf = result.getHands().isEmpty() ? -1.0f : result.getHands().get(0).getConfidence();
+        float[] mapped = mapNormalizedPoint(nx, ny);
+        int fileIdx = (int) mapped[0];
+        int rankIdx = (int) mapped[1];
 
-        // Strict state machine:
-        // IDLE -> PINCH_START_CONFIRMATION -> PIECE_SELECTED -> DRAGGING -> RELEASE_CONFIRMATION -> MOVE_VALIDATION -> IDLE
-        if (gesture == GestureState.PINCH_CONFIRMING) {
-            // Confirming deliberate pinch start: never select or move any piece yet
-            if (!dragging && selectedPiece == null) {
-                diagnosticPanel.setInteractionValues("NONE", false);
-                statusHud.setPieceAndAction("NO PIECE SELECTED", TEXT_MUTED,
-                        "CONFIRMING PINCH (" + result.getPinchConfirmFrames() + "/" + result.getRequiredPinchFrames() + ")",
-                        ACCENT_AMBER);
-            }
-        } else if (gesture == GestureState.PINCH_DETECTED) {
-            if (!this.dragging && this.selectedPiece == null) {
-                ChessPiece candidate = chessGame.getPiece(fileIdx, rankIdx);
-                if (candidate != null && candidate.getColor() == chessGame.getCurrentTurn()) {
-                    this.selectedFile = fileIdx;
-                    this.selectedRank = rankIdx;
-                    this.selectedPiece = candidate;
-                    this.activeLegalMoves = chessGame.getLegalMovesFrom(fileIdx, rankIdx);
-                    this.dragging = true;
-                    syncInteractionToRenderers(worldX, worldZ);
-                    diagnosticPanel.setInteractionValues(candidate.getDisplayName(), true);
-                    diagnosticPanel.setReleaseStatus("WAITING", true);
-                    statusHud.setPieceAndAction(candidate.getDisplayName(), ACCENT_EMERALD,
-                            "PIECE SELECTED", ACCENT_CYAN);
-                } else {
-                    clearSelectionState();
-                    syncInteractionToRenderers(0.0f, 0.0f);
-                    diagnosticPanel.setInteractionValues("NONE", false);
-                    diagnosticPanel.setReleaseStatus("--", false);
-                    statusHud.setPieceAndAction("NO PIECE SELECTED", TEXT_MUTED,
-                            (candidate != null) ? "OPPONENT PIECE" : "EMPTY SQUARE", ACCENT_AMBER);
+        if (gesture == GestureState.PINCH_DETECTED) {
+            if (!virtualMouseButtonDown) {
+                virtualMouseButtonDown = true;
+                if (software3DRenderer != null) {
+                    software3DRenderer.updateVirtualCursor(true, nx, ny, true);
                 }
-            }
-        } else if (gesture == GestureState.PINCH_HOLDING) {
-            // Drag selected piece using index fingertip; unselected/open hands never pick up or move pieces
-            if (dragging && selectedPiece != null) {
-                syncInteractionToRenderers(worldX, worldZ);
-                diagnosticPanel.setInteractionValues(selectedPiece.getDisplayName(), true);
-                diagnosticPanel.setReleaseStatus("WAITING", true);
-                statusHud.setPieceAndAction(selectedPiece.getDisplayName(), ACCENT_EMERALD,
-                        "MOVING " + selectedPiece.getDisplayName(), ACCENT_CYAN);
+                onPointerLeftDown(nx, ny);
             } else {
-                diagnosticPanel.setInteractionValues("NONE", false);
+                if (software3DRenderer != null) {
+                    software3DRenderer.updateVirtualCursor(true, nx, ny, true);
+                }
+                onPointerLeftDrag(nx, ny);
             }
-        } else if (gesture == GestureState.RELEASE_CONFIRMING) {
-            // Require stable finger separation before committing move
-            if (dragging && selectedPiece != null) {
-                syncInteractionToRenderers(worldX, worldZ);
-                diagnosticPanel.setInteractionValues(selectedPiece.getDisplayName(), true);
-                diagnosticPanel.setReleaseStatus("CONFIRMING...", true);
-                statusHud.setPieceAndAction(selectedPiece.getDisplayName(), ACCENT_EMERALD,
-                        "CONFIRMING RELEASE (" + result.getReleaseConfirmFrames() + "/" + result.getRequiredReleaseFrames() + ")",
-                        ACCENT_AMBER);
+        } else if (gesture == GestureState.PINCH_HOLDING || gesture == GestureState.RELEASE_CONFIRMING) {
+            if (software3DRenderer != null) {
+                software3DRenderer.updateVirtualCursor(true, nx, ny, virtualMouseButtonDown);
+            }
+            if (virtualMouseButtonDown) {
+                onPointerLeftDrag(nx, ny);
+            } else {
+                onPointerMove(nx, ny);
             }
         } else if (gesture == GestureState.PINCH_RELEASED) {
-            // Confirmed PINCH_RELEASE event: validate and commit move exactly once
-            if (selectedPiece != null && dragging) {
-                String pieceName = selectedPiece.getDisplayName();
-                int fromF = selectedFile;
-                int fromR = selectedRank;
-                boolean moved = chessGame.tryMove(fromF, fromR, fileIdx, rankIdx);
-                if (DIAGNOSTICS_ENABLED) {
-                    LOGGER.info("[Pipeline 15-16] Confirmed Release on " + squareCoord + " piece=" + pieceName + " moved=" + moved);
-                }
-                clearSelectionState();
-                syncBoardViews();
-                diagnosticPanel.setInteractionValues("NONE", false);
-                diagnosticPanel.setReleaseStatus(moved ? "SUCCESS" : "ILLEGAL MOVE", moved);
-                if (moved) {
-                    statusHud.setPieceAndAction(pieceName, ACCENT_EMERALD, "MOVE SUCCESSFUL", ACCENT_EMERALD);
-                } else {
-                    statusHud.setPieceAndAction(pieceName, ACCENT_AMBER, "ILLEGAL MOVE", ACCENT_RED);
-                }
-            } else {
-                clearSelectionState();
-                diagnosticPanel.setInteractionValues("NONE", false);
-                if ("WAITING".equals(diagnosticPanel.getReleaseVal().getText())
-                        || "CONFIRMING...".equals(diagnosticPanel.getReleaseVal().getText())) {
-                    diagnosticPanel.setReleaseStatus("--", false);
-                }
+            boolean wasDown = virtualMouseButtonDown;
+            virtualMouseButtonDown = false;
+            if (software3DRenderer != null) {
+                software3DRenderer.updateVirtualCursor(true, nx, ny, false);
             }
-        } else if (gesture == GestureState.NO_PINCH) {
-            // Open hand: never commit a move without confirmed PINCH_RELEASED; clear any orphan drag safely
-            if (selectedPiece != null || dragging) {
+            if (wasDown) {
+                onPointerLeftUp(nx, ny);
+            } else {
+                onPointerMove(nx, ny);
+            }
+        } else {
+            virtualMouseButtonDown = false;
+            if (software3DRenderer != null) {
+                software3DRenderer.updateVirtualCursor(true, nx, ny, false);
+            }
+            if (dragging) {
                 clearSelectionState();
                 syncInteractionToRenderers(0.0f, 0.0f);
                 diagnosticPanel.setInteractionValues("NONE", false);
                 diagnosticPanel.setReleaseStatus("CANCELLED", false);
-                statusHud.setPieceAndAction("NO PIECE SELECTED", TEXT_MUTED, "CANCELLED", ACCENT_AMBER);
-            } else if ("WAITING".equals(diagnosticPanel.getReleaseVal().getText())
-                    || "CONFIRMING...".equals(diagnosticPanel.getReleaseVal().getText())) {
-                diagnosticPanel.setReleaseStatus("--", false);
             }
+            onPointerMove(nx, ny);
         }
 
-        String indicatorAndState = Software3DRenderer.getIndicatorStateLabel(gesture);
-        diagnosticPanel.setTrackingValues(
-                "DETECTED", ACCENT_EMERALD,
-                result.getHandCount(),
-                conf,
-                result.getLandmarkCount(),
-                thumbStr, indexStr,
-                result.getNormalizedPinchDistance(),
-                result.getPinchStartThreshold(),
-                result.getPinchReleaseThreshold(),
-                indicatorAndState, gestureColor,
-                result.getPinchConfirmFrames(), result.getRequiredPinchFrames(),
-                result.getReleaseConfirmFrames(), result.getRequiredReleaseFrames(),
-                squareCoord
-        );
-        diagnosticPanel.setFpsValues(
-                cameraCapture.getCameraFps(),
-                handTracker.getTrackingFps(),
-                (software3DRenderer != null) ? software3DRenderer.getRenderFps() : 0.0
-        );
+        if (diagnosticPanel.isVisible()) {
+            String squareCoord = "" + (char) ('A' + fileIdx) + (rankIdx + 1);
+            String thumbStr = result.getHands().isEmpty() ? "--, --"
+                    : String.format("%.3f, %.3f", result.getHands().get(0).getThumbTipX(), result.getHands().get(0).getThumbTipY());
+            String indexStr = String.format("%.3f, %.3f", nx, ny);
+            float conf = result.getHands().isEmpty() ? -1.0f : result.getHands().get(0).getConfidence();
+            String indicatorAndState = Software3DRenderer.getIndicatorStateLabel(gesture);
+            diagnosticPanel.setTrackingValues(
+                    "VIRTUAL MOUSE", ACCENT_EMERALD,
+                    result.getHandCount(),
+                    conf,
+                    result.getLandmarkCount(),
+                    thumbStr, indexStr,
+                    result.getNormalizedPinchDistance(),
+                    result.getPinchStartThreshold(),
+                    result.getPinchReleaseThreshold(),
+                    indicatorAndState, gestureColor,
+                    result.getPinchConfirmFrames(), result.getRequiredPinchFrames(),
+                    result.getReleaseConfirmFrames(), result.getRequiredReleaseFrames(),
+                    squareCoord
+            );
+            diagnosticPanel.setFpsValues(
+                    cameraCapture.getCameraFps(),
+                    handTracker.getTrackingFps(),
+                    (software3DRenderer != null) ? software3DRenderer.getRenderFps() : 0.0
+            );
+        }
     }
 
     private void syncBoardViews() {
@@ -642,6 +907,9 @@ public class GameFrame extends JPanel
         this.selectedPiece = null;
         this.activeLegalMoves = List.of();
         this.dragging = false;
+        this.selectedByClickIdle = false;
+        this.pressWorldX = 0.0f;
+        this.pressWorldZ = 0.0f;
     }
 
     private void applyStoppedCameraUi() {
@@ -672,6 +940,10 @@ public class GameFrame extends JPanel
 
     public StatusHUD getStatusHud() {
         return statusHud;
+    }
+
+    public JButton getCameraViewToggleButton() {
+        return cameraControls.getCameraViewToggleButton();
     }
 
     public JButton getStartCameraButton() {

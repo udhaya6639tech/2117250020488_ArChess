@@ -1,6 +1,7 @@
 package com.archess.camera;
 
 import nu.pattern.OpenCV;
+import org.opencv.core.Core;
 import org.opencv.core.Mat;
 import org.opencv.videoio.VideoCapture;
 import org.opencv.videoio.Videoio;
@@ -54,6 +55,7 @@ public class CameraManager {
     public static synchronized void initializeOpenCV() {
         if (!openCvLoaded) {
             OpenCV.loadLocally();
+            Core.setNumThreads(Math.max(4, Runtime.getRuntime().availableProcessors()));
             openCvLoaded = true;
         }
     }
@@ -120,8 +122,10 @@ public class CameraManager {
             return null;
         }
 
-        // Explicitly suppress any driver/DirectShow popup dialog windows
+        // Explicitly suppress any driver/DirectShow popup dialog windows and minimize capture buffer latency
         capture.set(Videoio.CAP_PROP_SETTINGS, 0);
+        capture.set(Videoio.CAP_PROP_BUFFERSIZE, 1);
+        capture.set(Videoio.CAP_PROP_FPS, 30);
         capture.set(Videoio.CAP_PROP_FRAME_WIDTH, requestedWidth);
         capture.set(Videoio.CAP_PROP_FRAME_HEIGHT, requestedHeight);
 

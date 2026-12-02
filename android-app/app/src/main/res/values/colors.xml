@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_deep_slate">#090D18</color>
+    <color name="bg_panel_dark">#D9111827</color>
+    <color name="accent_cyan">#38BDF8</color>
+    <color name="accent_emerald">#22C55E</color>
+    <color name="accent_gold">#FACC15</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="border_subtle">#334155</color>
+    <color name="danger_red">#EF4444</color>
+</resources>
