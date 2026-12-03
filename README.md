@@ -1,74 +1,49 @@
 # AR_CHESS_JAVA
 
-**AR CHESS – Augmented Reality Chess Game** (Phase 1: Java Swing Application Foundation)
+**AR CHESS – Augmented Reality Chess Game**
 
-## Overview
+`AR_CHESS_JAVA` is a Java 21 desktop application (`AR_CHESS_JAVA.jar`) packaged with a headless X11 + VNC + noVNC Docker setup so it can be deployed on Render and accessed directly in any modern web browser.
 
-`AR_CHESS_JAVA` is a pure Java 21 desktop application built with Java Swing and Maven.
-Phase 1 establishes the dark-themed Swing UI foundation, screen navigation, and Maven project structure ready for future integration of LWJGL, OpenCV, ONNX Runtime, and `chesslib` in later phases.
+---
 
-## Technology Stack
+## Accessing the Live App
 
-- **Language:** Java 21
-- **GUI Framework:** Java Swing (`JFrame`, `JPanel`, `JLabel`, `JButton`, custom `Graphics2D` painting)
-- **3D Graphics:** LWJGL 3.4.0 + OpenGL 3.3 Core (`lwjgl3-awt` 0.2.4) with Swing 2D fallback (`ChessBoardPanel`)
-- **Webcam & Hand Tracking:** OpenCV 4.9.0-0 (`org.openpnp:opencv`) + OpenCV DNN ONNX models
-- **Build System:** Apache Maven
+Once deployed (or running locally in Docker), open your service URL in a browser:
 
-## ONNX Hand Tracking Models (OpenCV Zoo)
+- **Root URL (`/`):** Automatically redirects to `vnc.html?autoconnect=true&resize=scale` and connects to the live desktop session.
+- **Direct noVNC URL:** `<your-render-url>/vnc.html?autoconnect=true`
 
-Stored in `src/main/resources/models/`:
-- **`palm_detection_mediapipe_2023feb.onnx`**
-  - **Source:** https://huggingface.co/opencv/palm_detection_mediapipe (OpenCV Zoo)
-  - **License:** Apache-2.0
-- **`handpose_estimation_mediapipe_2023feb.onnx`**
-  - **Source:** https://huggingface.co/opencv/handpose_estimation_mediapipe (OpenCV Zoo)
-  - **License:** Apache-2.0
+No VNC password is required. The application runs on a virtual `1280x800` (`24`-bit) Xvfb display managed by Fluxbox.
 
-## Project Structure
+---
 
-```text
-AR_CHESS_JAVA/
-|-- pom.xml
-|-- README.md
-|-- src/
-    |-- main/
-        |-- java/
-            |-- com/
-                |-- archess/
-                    |-- Main.java
-                    |-- ui/
-                        |-- WelcomeFrame.java
-                        |-- GameFrame.java
-                        |-- ControlPanel.java
-                        |-- StatusPanel.java
-        |-- resources/
-```
+## Deploying on Render
 
-## Phase 1 Features
+1. Go to [Render Dashboard](https://dashboard.render.com/) and click **New +** -> **Web Service**.
+2. Connect your GitHub repository: `https://github.com/udhaya6639tech/2117250020488_ArChess`.
+3. Configure the service settings:
+   - **Name:** `ar-chess-app` (or your preferred name)
+   - **Branch:** `main`
+   - **Language / Runtime:** `Docker`
+   - **Instance Type:** `Free`
+4. Add the environment variable:
+   - **Key:** `PORT`
+   - **Value:** `8080`
+5. Click **Create Web Service**. Render will build the `Dockerfile` and start the container. Once the deploy finishes, click the generated `*.onrender.com` URL to launch AR Chess in your browser.
 
-- **Welcome Screen (`WelcomeFrame`):**
-  - Dark navy theme with `AR CHESS` header and subtitle
-  - Custom-painted 8x8 decorative chessboard with vector chess silhouettes and AR reticle
-  - `Start Game` and `Exit` action buttons (`ControlPanel`)
-  - Footer status (`READY TO START`) and technology stack (`StatusPanel`)
-- **Game Initialization Placeholder (`GameFrame`):**
-  - Displays `"AR CHESS GAME INITIALIZATION"` and `"Phase 1 completed – Swing interface is running."`
-  - Includes a `Back to Home` button to return to `WelcomeFrame`
+---
 
-## Build & Run
-
-### Using Maven
+## Local Docker Testing
 
 ```bash
-mvn clean compile
-mvn package
-java -jar target/AR_CHESS_JAVA-1.0.0.jar
+docker build -t ar-chess-app .
+docker run -d --name ar-chess-test -p 8080:8080 ar-chess-app
 ```
 
-### Opening in Eclipse IDE
+Then open `http://localhost:8080/` in your browser.
 
-1. Open **Eclipse IDE**.
-2. Go to **File -> Import... -> Maven -> Existing Maven Projects**.
-3. Browse to `C:\Users\DELL\Desktop\AR_CHESS_JAVA` and click **Finish**.
-4. Right-click `Main.java` -> **Run As -> Java Application** (or right-click the project -> **Run As -> Maven build...**).
+To stop and remove the test container:
+
+```bash
+docker stop ar-chess-test && docker rm ar-chess-test
+```

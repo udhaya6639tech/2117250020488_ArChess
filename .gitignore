@@ -7,3 +7,4 @@ Thumbs.db
 .gradle/
 **/build/
 local.properties
+AR_CHESS_JAVA.jar
