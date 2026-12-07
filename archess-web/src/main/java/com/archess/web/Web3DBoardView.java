@@ -2,7 +2,6 @@ package com.archess.web;
 
 import com.archess.engine.ChessBoard;
 import com.archess.graphics.software.Projection3D;
-import com.archess.graphics.software.SoftwareCamera;
 import com.archess.graphics.software.SoftwareChessPieceRenderer;
 import com.archess.graphics.software.SoftwareChessboardRenderer;
 import org.teavm.jso.canvas.CanvasRenderingContext2D;
@@ -15,15 +14,15 @@ import java.util.Set;
 
 /**
  * Pure Java 21 3D chessboard &amp; piece renderer for the browser, reusing
- * {@link Projection3D}, {@link SoftwareCamera}, {@link SoftwareChessboardRenderer},
- * and {@link SoftwareChessPieceRenderer} and blitting directly to an HTML5 Canvas.
+ * {@link Projection3D}, {@link SoftwareChessboardRenderer}, and
+ * {@link SoftwareChessPieceRenderer} with smooth 360-degree {@link WebCamera3D}.
  */
 public class Web3DBoardView {
 
     private final HTMLCanvasElement canvas;
     private final CanvasRenderingContext2D ctx;
 
-    private final SoftwareCamera camera = new SoftwareCamera();
+    private final WebCamera3D camera = new WebCamera3D();
     private final Projection3D projection = new Projection3D();
     private final SoftwareChessboardRenderer boardRenderer = new SoftwareChessboardRenderer();
     private final SoftwareChessPieceRenderer pieceRenderer = new SoftwareChessPieceRenderer();
@@ -56,21 +55,16 @@ public class Web3DBoardView {
     public Web3DBoardView(HTMLCanvasElement canvas) {
         this.canvas = canvas;
         this.ctx = BrowserInterop.getContext2D(canvas);
-        // Start in an angled 3D perspective showcasing square thickness & 32 sculpted pieces
-        setPerspectiveView();
+        camera.resetView(false);
     }
 
-    public void setPerspectiveView() {
-        resetCameraTo(0.0f, 56.0f, 12.6f);
+    public void resetView() {
+        camera.resetView(renderW > 0 && renderW < renderH);
+        markDirty();
     }
 
     public void setTopDownView() {
-        resetCameraTo(0.0f, 90.0f, 13.5f);
-    }
-
-    private void resetCameraTo(float targetYaw, float targetPitch, float targetDist) {
-        camera.orbit(targetYaw - camera.getYawDegrees(), targetPitch - camera.getPitchDegrees());
-        camera.zoom(targetDist - camera.getDistance());
+        camera.setTopDownView(renderW > 0 && renderW < renderH);
         markDirty();
     }
 
@@ -128,6 +122,14 @@ public class Web3DBoardView {
         }
     }
 
+    public boolean isPointOnBoard(float normX, float normY) {
+        float[] hit = camera.screenToBoardPlane(normX, normY, Math.max(1, renderW), Math.max(1, renderH));
+        if (hit == null) {
+            return false;
+        }
+        return hit[0] >= -4.2f && hit[0] <= 4.2f && hit[1] >= -4.2f && hit[1] <= 4.2f;
+    }
+
     public float[] mapScreenToBoard(float normX, float normY) {
         float[] hit = camera.screenToBoardPlane(normX, normY, Math.max(1, renderW), Math.max(1, renderH));
         if (hit == null) {
@@ -141,7 +143,6 @@ public class Web3DBoardView {
     }
 
     public void renderIfNeeded(int cssWidth, int cssHeight) {
-        // Cap internal software raster resolution for crisp 60fps performance on laptop & mobile
         int targetW = Math.max(320, Math.min(820, (int) Math.round(cssWidth * 0.85)));
         int targetH = Math.max(240, Math.min(680, (int) Math.round(cssHeight * 0.85)));
 
@@ -156,9 +157,13 @@ public class Web3DBoardView {
             imageData = BrowserInterop.createImageData(ctx, renderW, renderH);
             rgbaBytes = BrowserInterop.imageDataBytes(imageData);
             if (renderW < renderH && !autoPortraitZoomApplied) {
-                camera.zoom(16.8f - camera.getDistance());
+                camera.resetView(true);
                 autoPortraitZoomApplied = true;
             }
+            dirty = true;
+        }
+
+        if (camera.updateSmooth()) {
             dirty = true;
         }
 
@@ -167,7 +172,6 @@ public class Web3DBoardView {
         }
         dirty = false;
 
-        // Deep navy gradient backdrop
         for (int y = 0; y < renderH; y++) {
             float t = (float) y / Math.max(1, renderH - 1);
             int r = (int) (9 + t * 8);
@@ -191,7 +195,6 @@ public class Web3DBoardView {
                 selectedFile, selectedRank, draggingPiece, dragWorldX, dragWorldZ
         );
 
-        // Blit ARGB int[] -> RGBA Uint8ClampedArray
         int count = renderW * renderH;
         for (int i = 0, j = 0; i < count; i++, j += 4) {
             int argb = pixels[i];
@@ -211,7 +214,6 @@ public class Web3DBoardView {
         ctx.save();
         ctx.translate(cx, cy);
 
-        // Drop shadow
         ctx.setFillStyle("rgba(0,0,0,0.45)");
         ctx.beginPath();
         ctx.moveTo(2, 2);
@@ -224,7 +226,6 @@ public class Web3DBoardView {
         ctx.closePath();
         ctx.fill();
 
-        // Arrow cursor
         ctx.setFillStyle(pressed ? "#bae6fd" : "#ffffff");
         ctx.setStrokeStyle("#090d18");
         ctx.setLineWidth(2.0);
@@ -240,7 +241,6 @@ public class Web3DBoardView {
         ctx.fill();
         ctx.stroke();
 
-        // Pinch ring indicator
         if (pressed) {
             ctx.setStrokeStyle("#38bdf8");
             ctx.setLineWidth(2.0);

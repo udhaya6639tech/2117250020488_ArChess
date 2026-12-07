@@ -83,6 +83,7 @@
             </div>
             <div class="top-actions">
                 <button id="btn-view-mode" class="btn btn-secondary btn-sm" type="button">View: 3D Angle</button>
+                <button id="btn-reset-camera" class="btn btn-secondary btn-sm" type="button">Reset View</button>
                 <button id="btn-fullscreen" class="btn btn-secondary btn-sm" type="button">Fullscreen</button>
             </div>
         </header>
@@ -109,6 +110,8 @@
                 <div class="viewport-controls">
                     <button id="btn-orbit-left" class="btn btn-ghost btn-xs" type="button" title="Orbit Left">&#8634;</button>
                     <button id="btn-orbit-right" class="btn btn-ghost btn-xs" type="button" title="Orbit Right">&#8635;</button>
+                    <button id="btn-orbit-up" class="btn btn-ghost btn-xs" type="button" title="Tilt Up">&#9650;</button>
+                    <button id="btn-orbit-down" class="btn btn-ghost btn-xs" type="button" title="Tilt Down">&#9660;</button>
                     <button id="btn-zoom-in" class="btn btn-ghost btn-xs" type="button" title="Zoom In">+</button>
                     <button id="btn-zoom-out" class="btn btn-ghost btn-xs" type="button" title="Zoom Out">&minus;</button>
                 </div>
@@ -153,8 +156,8 @@
                         </div>
                     </div>
                     <div class="btn-row">
-                        <button id="btn-cam-toggle" class="btn btn-secondary" type="button">Camera: OFF</button>
-                        <button id="btn-preview-toggle" class="btn btn-secondary" type="button" disabled>Preview: ON</button>
+                        <button id="btn-tracking-toggle" class="btn btn-secondary" type="button">Tracking: OFF</button>
+                        <button id="btn-cam-toggle" class="btn btn-secondary btn-active" type="button">Camera: ON</button>
                     </div>
                     <div class="pinch-row">
                         <span id="pinch-threshold-label" class="pinch-label">Start 42% / Rel 58%</span>
