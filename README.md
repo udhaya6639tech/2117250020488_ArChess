@@ -1,49 +1,37 @@
-# AR_CHESS_JAVA
+# AR CHESS – Play Chess in the Real World
 
-**AR CHESS – Augmented Reality Chess Game**
+**Play Chess in the Real World. Control Every Move with Your Hands.**
 
-`AR_CHESS_JAVA` is a Java 21 desktop application (`AR_CHESS_JAVA.jar`) packaged with a headless X11 + VNC + noVNC Docker setup so it can be deployed on Render and accessed directly in any modern web browser.
+AR CHESS is a Java 21 3D Augmented Reality Chess application available in two preserved editions:
 
----
-
-## Accessing the Live App
-
-Once deployed (or running locally in Docker), open your service URL in a browser:
-
-- **Root URL (`/`):** Automatically redirects to `vnc.html?autoconnect=true&resize=scale` and connects to the live desktop session.
-- **Direct noVNC URL:** `<your-render-url>/vnc.html?autoconnect=true`
-
-No VNC password is required. The application runs on a virtual `1280x800` (`24`-bit) Xvfb display managed by Fluxbox.
+1. **Browser Edition (TeaVM + GitHub Pages)** — Play directly in Chrome or Edge without installing Java:
+   - Live URL: `https://udhaya6639tech.github.io/2117250020488_ArChess/`
+2. **Original Desktop Edition (`AR_CHESS_JAVA.jar`)** — Java 21 Swing + LWJGL/Software 3D + OpenCV ONNX hand-tracking desktop application (`src/main/java/com/archess/`).
 
 ---
 
-## Deploying on Render
+## Architecture & Java-First Design
 
-1. Go to [Render Dashboard](https://dashboard.render.com/) and click **New +** -> **Web Service**.
-2. Connect your GitHub repository: `https://github.com/udhaya6639tech/2117250020488_ArChess`.
-3. Configure the service settings:
-   - **Name:** `ar-chess-app` (or your preferred name)
-   - **Branch:** `main`
-   - **Language / Runtime:** `Docker`
-   - **Instance Type:** `Free`
-4. Add the environment variable:
-   - **Key:** `PORT`
-   - **Value:** `8080`
-5. Click **Create Web Service**. Render will build the `Dockerfile` and start the container. Once the deploy finishes, click the generated `*.onrender.com` URL to launch AR Chess in your browser.
+- **Shared Chess Engine (`com.archess.engine`):** Full FIDE rules (legal move validation, check, checkmate, stalemate/draw, castling, en passant, pawn promotion, undo/restart).
+- **Shared 3D Software Renderer (`com.archess.graphics.software`):** Z-buffered Blinn-Phong 3D rasterizer rendering the 8×8 chessboard (with square thickness and pedestal base) and all 32 sculpted chess pieces.
+- **Browser Module (`archess-web/`):** Compiled from Java 21 to browser-executable output via **TeaVM 0.13.1**. Uses minimal HTML (`index.html`) and CSS (`styles.css`) with zero manually authored JavaScript application logic.
+- **Browser Webcam Hand Tracking (`WebHandTracker.java`):** Uses `navigator.mediaDevices.getUserMedia` via TeaVM JSO to capture mirrored frames into Java, segment skin-tone hand regions in YCbCr color space, track the fingertip virtual cursor, and detect pinch-to-select/drag/release—including background tracking when the camera preview is hidden.
 
 ---
 
-## Local Docker Testing
+## Building Locally
+
+### Browser Edition (TeaVM)
 
 ```bash
-docker build -t ar-chess-app .
-docker run -d --name ar-chess-test -p 8080:8080 ar-chess-app
+mvn -f archess-web/pom.xml clean process-classes
 ```
 
-Then open `http://localhost:8080/` in your browser.
+Output is generated in `archess-web/target/teavm-web/`. Serve it with any static HTTP server (e.g. `jwebserver -p 8899 -d archess-web/target/teavm-web`) and open `http://localhost:8899/`.
 
-To stop and remove the test container:
+### Original Desktop Edition
 
 ```bash
-docker stop ar-chess-test && docker rm ar-chess-test
+mvn clean package
+java -jar target/AR_CHESS_JAVA.jar
 ```

@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR CHESS – Play Chess in the Real World</title>
+    <link rel="stylesheet" href="styles.css">
+    <script type="text/javascript" charset="utf-8" src="teavm/classes.js"></script>
+</head>
+<body onload="main()">
+<div id="app-root" class="app-root">
+
+    <!-- Loading Indicator -->
+    <div id="loading-overlay" class="loading-overlay">
+        <div class="spinner"></div>
+        <p class="loading-title">Initializing Java 21 3D Chess Engine...</p>
+        <p class="loading-sub">Compiling &amp; preparing 32 sculpted 3D pieces</p>
+    </div>
+
+    <!-- Error Handling Banner -->
+    <div id="error-banner" class="error-banner hidden" role="alert">
+        <span id="error-text">An error occurred.</span>
+        <button id="btn-dismiss-error" class="btn-icon" type="button" aria-label="Dismiss">&times;</button>
+    </div>
+
+    <!-- Welcome Screen -->
+    <section id="welcome-screen" class="welcome-screen">
+        <header class="welcome-header">
+            <span class="badge">JAVA 21 + TEAVM 3D BROWSER EDITION</span>
+            <h1>AR CHESS</h1>
+            <p class="tagline">Play Chess in the Real World. Control Every Move with Your Hands.</p>
+        </header>
+
+        <main class="welcome-grid">
+            <article class="card showcase-card">
+                <h2>3D Chessboard &amp; Hand-Gesture Control</h2>
+                <p>
+                    Experience the complete Java AR CHESS engine directly in Chrome with a real-time
+                    Z-buffered 3D chessboard, 32 sculpted pieces, full FIDE rules, and webcam-based
+                    pinch-to-move hand tracking.
+                </p>
+                <div class="feature-pills">
+                    <span class="pill">8&times;8 3D Perspective</span>
+                    <span class="pill">All 32 3D Pieces</span>
+                    <span class="pill">Castling &amp; En Passant</span>
+                    <span class="pill">Pawn Promotion</span>
+                    <span class="pill">Webcam Pinch Control</span>
+                    <span class="pill">Mouse &amp; Touch Ready</span>
+                </div>
+                <div class="welcome-actions">
+                    <button id="btn-start-game" class="btn btn-primary btn-lg" type="button">Start Game</button>
+                </div>
+            </article>
+
+            <article class="card info-card">
+                <h3>How to Play</h3>
+                <ul class="instructions-list">
+                    <li><strong>Mouse / Touch:</strong> Click or drag any piece to a highlighted green square. Right-drag to orbit the 3D board, scroll to zoom.</li>
+                    <li><strong>Hand Tracking:</strong> Click <em>Camera: OFF</em> to enable your webcam. Move your index fingertip to aim the virtual cursor, then pinch thumb &amp; index to grab and release pieces.</li>
+                    <li><strong>Hidden Background Mode:</strong> Toggle <em>Preview: OFF</em> to hide the webcam feed while keeping hand tracking running in the background.</li>
+                </ul>
+            </article>
+
+            <article class="card info-card">
+                <h3>About the Project</h3>
+                <p>
+                    Built from the original <strong>AR_CHESS_JAVA</strong> desktop application using
+                    <strong>Java 21</strong> and <strong>TeaVM</strong>. More than 90% of the application
+                    logic—including the chess rules engine, 3D Blinn-Phong software rasterizer, and
+                    webcam YCbCr hand/pinch tracker—is authored in pure Java.
+                </p>
+            </article>
+        </main>
+    </section>
+
+    <!-- Main Game Screen -->
+    <section id="game-screen" class="game-screen hidden">
+        <header class="top-bar">
+            <div class="brand-compact">
+                <button id="btn-back-welcome" class="btn btn-ghost btn-sm" type="button">&larr; Home</button>
+                <span class="brand-title">AR CHESS</span>
+                <span class="brand-sub">Play Chess in the Real World</span>
+            </div>
+            <div class="top-actions">
+                <button id="btn-view-mode" class="btn btn-secondary btn-sm" type="button">View: 3D Angle</button>
+                <button id="btn-fullscreen" class="btn btn-secondary btn-sm" type="button">Fullscreen</button>
+            </div>
+        </header>
+
+        <div class="workspace">
+            <!-- 3D Viewport -->
+            <div class="viewport-panel">
+                <canvas id="chess-canvas" class="chess-canvas"></canvas>
+
+                <!-- Camera Floating PiP Preview -->
+                <div id="camera-pip" class="camera-pip hidden">
+                    <div class="pip-header">LIVE WEBCAM</div>
+                    <video id="webcam-video" autoplay playsinline muted></video>
+                </div>
+                <canvas id="webcam-offscreen" class="hidden"></canvas>
+
+                <!-- Game Over Notification -->
+                <div id="gameover-banner" class="gameover-banner hidden">
+                    <span id="gameover-text">CHECKMATE!</span>
+                    <button id="btn-gameover-restart" class="btn btn-primary btn-sm" type="button">Play Again</button>
+                </div>
+
+                <!-- Camera Orbit/Zoom Bar -->
+                <div class="viewport-controls">
+                    <button id="btn-orbit-left" class="btn btn-ghost btn-xs" type="button" title="Orbit Left">&#8634;</button>
+                    <button id="btn-orbit-right" class="btn btn-ghost btn-xs" type="button" title="Orbit Right">&#8635;</button>
+                    <button id="btn-zoom-in" class="btn btn-ghost btn-xs" type="button" title="Zoom In">+</button>
+                    <button id="btn-zoom-out" class="btn btn-ghost btn-xs" type="button" title="Zoom Out">&minus;</button>
+                </div>
+            </div>
+
+            <!-- Right / Bottom Control Sidebar -->
+            <aside class="sidebar">
+                <div class="panel-box">
+                    <h3>Game Status</h3>
+                    <div class="status-grid">
+                        <div class="stat-item">
+                            <span class="stat-label">Turn</span>
+                            <span id="status-turn" class="stat-val">WHITE</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">State</span>
+                            <span id="status-state" class="stat-val">ACTIVE</span>
+                        </div>
+                    </div>
+                    <div id="status-action" class="action-pill tone-emerald">WHITE TO MOVE</div>
+                </div>
+
+                <div class="panel-box">
+                    <h3>Match Controls</h3>
+                    <div class="btn-row">
+                        <button id="btn-undo" class="btn btn-secondary" type="button">&larr; Back</button>
+                        <button id="btn-redo" class="btn btn-secondary" type="button">Forward &rarr;</button>
+                        <button id="btn-restart" class="btn btn-danger" type="button">Restart</button>
+                    </div>
+                </div>
+
+                <div class="panel-box">
+                    <h3>Camera &amp; Hand Tracking</h3>
+                    <div class="status-grid">
+                        <div class="stat-item">
+                            <span class="stat-label">Camera</span>
+                            <span id="status-camera" class="stat-val">OFF</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Hand</span>
+                            <span id="status-hand" class="stat-val">INACTIVE</span>
+                        </div>
+                    </div>
+                    <div class="btn-row">
+                        <button id="btn-cam-toggle" class="btn btn-secondary" type="button">Camera: OFF</button>
+                        <button id="btn-preview-toggle" class="btn btn-secondary" type="button" disabled>Preview: ON</button>
+                    </div>
+                    <div class="pinch-row">
+                        <span id="pinch-threshold-label" class="pinch-label">Start 42% / Rel 58%</span>
+                        <div class="pinch-btns">
+                            <button id="btn-pinch-minus" class="btn btn-ghost btn-xs" type="button">-</button>
+                            <button id="btn-pinch-plus" class="btn btn-ghost btn-xs" type="button">+</button>
+                            <button id="btn-pinch-calibrate" class="btn btn-ghost btn-xs" type="button">Calibrate</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel-box history-box">
+                    <h3>Move History</h3>
+                    <div id="move-history-list" class="move-history-list">
+                        <div class="history-empty">No moves yet.</div>
+                    </div>
+                </div>
+            </aside>
+        </div>
+    </section>
+
+    <!-- Pawn Promotion Modal -->
+    <div id="promotion-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+            <h3>Promote Pawn</h3>
+            <p>Choose a piece for pawn promotion:</p>
+            <div class="promo-grid">
+                <button id="promo-queen" class="btn btn-primary" type="button">&#9813; Queen</button>
+                <button id="promo-rook" class="btn btn-secondary" type="button">&#9814; Rook</button>
+                <button id="promo-bishop" class="btn btn-secondary" type="button">&#9815; Bishop</button>
+                <button id="promo-knight" class="btn btn-secondary" type="button">&#9816; Knight</button>
+            </div>
+        </div>
+    </div>
+</div>
+</body>
+</html>
