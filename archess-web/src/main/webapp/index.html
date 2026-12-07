@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>AR CHESS – Play Chess in the Real World</title>
     <link rel="stylesheet" href="styles.css">
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
     <script type="text/javascript" charset="utf-8" src="teavm/classes.js"></script>
 </head>
 <body onload="main()">
@@ -20,6 +21,7 @@
     <!-- Error Handling Banner -->
     <div id="error-banner" class="error-banner hidden" role="alert">
         <span id="error-text">An error occurred.</span>
+        <button id="btn-retry-camera" class="btn btn-secondary btn-xs" type="button">Retry</button>
         <button id="btn-dismiss-error" class="btn-icon" type="button" aria-label="Dismiss">&times;</button>
     </div>
 

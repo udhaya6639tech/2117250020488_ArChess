@@ -19,13 +19,20 @@ import java.util.Set;
 
 /**
  * TeaVM browser entry point for AR CHESS – Play Chess in the Real World.
- * Drives the 3D software renderer, original Java {@link ChessGame} engine,
- * webcam hand-tracking (pinch-to-move + open-palm 360 rotation), and responsive DOM UI.
+ * Manages the 3D software renderer, original Java {@link ChessGame} engine,
+ * deterministic webcam + MediaPipe 21-landmark hand-tracking lifecycle, and UI.
  */
 public class WebMain {
 
-    private static final float PIECE_SELECT_BORDER_SNAP = 0.22f;
-    private static final float DROP_TARGET_BORDER_SNAP = 0.18f;
+    private enum CameraState {
+        IDLE,
+        REQUESTING,
+        RUNNING,
+        ERROR
+    }
+
+    private static final float PIECE_SELECT_BORDER_SNAP = 0.24f;
+    private static final float DROP_TARGET_BORDER_SNAP = 0.20f;
     private static final float CLICK_DRAG_DEADZONE_WORLD = 0.20f;
 
     private final ChessGame chessGame = new ChessGame();
@@ -62,10 +69,11 @@ public class WebMain {
     private int promoToRank = -1;
     private boolean promoModalOpen = false;
 
-    // Webcam & hand tracking state
-    private boolean trackingRunning = false;
+    // Deterministic webcam & animation lifecycle
+    private CameraState cameraState = CameraState.IDLE;
     private boolean cameraPreviewVisible = true;
     private boolean virtualPinchDown = false;
+    private boolean animationLoopStarted = false;
     private long lastHandSampleMs = 0L;
 
     // Cached DOM elements
@@ -125,9 +133,8 @@ public class WebMain {
         gameOverText = BrowserInterop.byId("gameover-text");
 
         boardView = new Web3DBoardView(boardCanvas);
-        HTMLCanvasElement offscreenCanvas = BrowserInterop.canvasById("webcam-offscreen");
         HTMLCanvasElement previewCanvas = BrowserInterop.canvasById("webcam-preview-canvas");
-        handTracker = new WebHandTracker("webcam-video", offscreenCanvas, previewCanvas);
+        handTracker = new WebHandTracker("webcam-video", previewCanvas);
 
         bindUiEvents();
         bindCanvasEvents();
@@ -152,6 +159,7 @@ public class WebMain {
 
         BrowserInterop.on(btnTrackingToggle, "click", e -> toggleTracking());
         BrowserInterop.on(btnCamToggle, "click", e -> toggleCameraPreview());
+        BrowserInterop.on(BrowserInterop.byId("btn-retry-camera"), "click", e -> retryTracking());
         BrowserInterop.on(btnViewMode, "click", e -> toggleViewMode());
         BrowserInterop.on(BrowserInterop.byId("btn-reset-camera"), "click", e -> resetCameraView());
         BrowserInterop.on(btnFullscreen, "click", e -> BrowserInterop.toggleFullscreen(gameRoot));
@@ -196,7 +204,6 @@ public class WebMain {
             double cy = BrowserInterop.clientY(e);
             float[] norm = toNormalizedCoords(cx, cy);
 
-            // Right-drag anywhere OR left-drag outside the 8x8 board rotates 360 degrees
             if (btn == 2 || btn == 1 || (btn == 0 && selectedPiece == null && !boardView.isPointOnBoard(norm[0], norm[1]))) {
                 orbiting = true;
                 lastOrbitX = cx;
@@ -250,7 +257,6 @@ public class WebMain {
             boardView.zoom(dy > 0 ? 0.9f : -0.9f);
         });
 
-        // Touch support for Android Chrome & tablets
         BrowserInterop.on(boardCanvas, "touchstart", e -> {
             BrowserInterop.preventDefault(e);
             float[] norm = toNormalizedCoords(BrowserInterop.touchX(e), BrowserInterop.touchY(e));
@@ -308,48 +314,77 @@ public class WebMain {
     }
 
     private void toggleTracking() {
-        if (trackingRunning) {
+        if (cameraState == CameraState.REQUESTING) {
+            return;
+        }
+        if (cameraState == CameraState.RUNNING) {
             stopTracking();
         } else {
             startTracking();
         }
     }
 
-    private void startTracking() {
+    private void retryTracking() {
         hideError();
+        if (cameraState != CameraState.RUNNING && cameraState != CameraState.REQUESTING) {
+            startTracking();
+        }
+    }
+
+    private void startTracking() {
+        if (cameraState == CameraState.REQUESTING || cameraState == CameraState.RUNNING) {
+            return;
+        }
+        hideError();
+        cameraState = CameraState.REQUESTING;
         BrowserInterop.setText(statusCameraEl, "REQUESTING...");
         BrowserInterop.setDisabled(btnTrackingToggle, true);
 
+        if (!handTracker.ensureInitialized(this::handleTrackingError)) {
+            cameraState = CameraState.ERROR;
+            BrowserInterop.setDisabled(btnTrackingToggle, false);
+            BrowserInterop.setText(statusCameraEl, "MODEL ERROR");
+            return;
+        }
+
         BrowserInterop.startWebcam("webcam-video", () -> {
-            trackingRunning = true;
-            handTracker.setCameraActive(true);
+            if (cameraState != CameraState.REQUESTING) {
+                return;
+            }
+            cameraState = CameraState.RUNNING;
+            handTracker.setTrackingEnabled(true);
             BrowserInterop.setDisabled(btnTrackingToggle, false);
             BrowserInterop.setText(btnTrackingToggle, "Tracking: ON");
             BrowserInterop.addClass(btnTrackingToggle, "btn-active");
             updateCameraPreviewUi();
             setActionStatus("HAND TRACKING ACTIVE – PINCH TO MOVE, OPEN PALM TO ROTATE", "emerald");
         }, msg -> {
-            trackingRunning = false;
-            handTracker.setCameraActive(false);
+            cameraState = CameraState.ERROR;
+            handTracker.setTrackingEnabled(false);
             BrowserInterop.setDisabled(btnTrackingToggle, false);
             BrowserInterop.setText(btnTrackingToggle, "Tracking: OFF");
             BrowserInterop.removeClass(btnTrackingToggle, "btn-active");
             BrowserInterop.setText(statusCameraEl, "DENIED");
             BrowserInterop.setText(statusHandEl, "FALLBACK MOUSE");
-            showError("Webcam permission/access unavailable: " + msg + " Mouse & touch controls remain active.");
+            showError("Webcam unavailable: " + msg + " Mouse & touch controls remain active.");
         });
     }
 
+    private void handleTrackingError(String msg) {
+        showError(msg);
+        BrowserInterop.setText(statusHandEl, "TRACKER ERROR");
+    }
+
     private void stopTracking() {
-        trackingRunning = false;
+        cameraState = CameraState.IDLE;
         virtualPinchDown = false;
-        handTracker.setCameraActive(false);
+        handTracker.setTrackingEnabled(false);
         BrowserInterop.stopWebcam("webcam-video");
         boardView.setVirtualCursor(false, 0.5f, 0.5f, false);
         BrowserInterop.setText(btnTrackingToggle, "Tracking: OFF");
         BrowserInterop.removeClass(btnTrackingToggle, "btn-active");
         BrowserInterop.addClass(pipContainer, "hidden");
-        BrowserInterop.setText(statusCameraEl, cameraPreviewVisible ? "READY (ON)" : "HIDDEN (OFF)");
+        BrowserInterop.setText(statusCameraEl, cameraPreviewVisible ? "PREVIEW ON" : "PREVIEW OFF");
         BrowserInterop.setText(statusHandEl, "INACTIVE");
         setActionStatus("TRACKING STOPPED – MOUSE/TOUCH ACTIVE", "cyan");
     }
@@ -368,9 +403,11 @@ public class WebMain {
             BrowserInterop.removeClass(btnCamToggle, "btn-active");
         }
 
-        if (!trackingRunning) {
+        if (cameraState != CameraState.RUNNING) {
             BrowserInterop.addClass(pipContainer, "hidden");
-            BrowserInterop.setText(statusCameraEl, cameraPreviewVisible ? "PREVIEW ON" : "PREVIEW OFF");
+            if (cameraState == CameraState.IDLE) {
+                BrowserInterop.setText(statusCameraEl, cameraPreviewVisible ? "PREVIEW ON" : "PREVIEW OFF");
+            }
             return;
         }
 
@@ -437,7 +474,6 @@ public class WebMain {
             selectPiece(picked[0], picked[1], piece, wx, wz);
             selectedByClickIdle = false;
             if (fromPinch) {
-                // Pinch immediately begins dragging the selected piece
                 dragging = true;
                 syncSelectionToView();
                 setActionStatus("PINCH DRAGGING " + piece.getDisplayName(), "cyan");
@@ -757,55 +793,56 @@ public class WebMain {
     }
 
     private void startAnimationLoop() {
+        if (animationLoopStarted) {
+            return;
+        }
+        animationLoopStarted = true;
         BrowserInterop.requestAnimationFrame(this::onAnimationFrame);
     }
 
     private void onAnimationFrame(double timestampMs) {
-        if (trackingRunning && (timestampMs - lastHandSampleMs) >= 30.0) {
+        if (cameraState == CameraState.RUNNING && (timestampMs - lastHandSampleMs) >= 30.0) {
             lastHandSampleMs = (long) timestampMs;
-            if (handTracker.processFrame()) {
-                if (handTracker.isHandDetected()) {
-                    float nx = handTracker.getCursorX();
-                    float ny = handTracker.getCursorY();
-                    GestureState gs = handTracker.getGestureState();
-                    boolean pinching = gs == GestureState.PINCH_DETECTED
-                            || gs == GestureState.PINCH_HOLDING
-                            || gs == GestureState.RELEASE_CONFIRMING;
-                    boardView.setVirtualCursor(true, nx, ny, pinching);
+            handTracker.tick(cameraPreviewVisible);
 
-                    // Pinch takes priority over camera rotation
-                    if (gs == GestureState.PINCH_DETECTED && !virtualPinchDown) {
-                        virtualPinchDown = true;
-                        onPointerDown(nx, ny, true);
-                        BrowserInterop.setText(statusHandEl, "PINCH SELECT");
-                    } else if (virtualPinchDown && (gs == GestureState.PINCH_HOLDING || gs == GestureState.RELEASE_CONFIRMING)) {
-                        onPointerMove(nx, ny);
-                        BrowserInterop.setText(statusHandEl, "PINCH DRAG");
-                    } else if (virtualPinchDown && (gs == GestureState.PINCH_RELEASED || gs == GestureState.NO_PINCH)) {
-                        virtualPinchDown = false;
-                        onPointerUp(nx, ny);
-                        BrowserInterop.setText(statusHandEl, "RELEASED");
-                    } else if (handTracker.isOpenPalm() && selectedPiece == null && !virtualPinchDown) {
-                        // Open-palm movement rotates the 3D board when no piece is being dragged
-                        float pdx = handTracker.getPalmDeltaX();
-                        float pdy = handTracker.getPalmDeltaY();
-                        if (pdx != 0.0f || pdy != 0.0f) {
-                            boardView.orbit(-pdx * 165.0f, pdy * 105.0f);
-                        }
-                        onPointerMove(nx, ny);
-                        BrowserInterop.setText(statusHandEl, "OPEN PALM (ROTATE)");
-                    } else {
-                        onPointerMove(nx, ny);
-                        BrowserInterop.setText(statusHandEl, "INDEX CURSOR");
+            if (handTracker.isHandDetected()) {
+                float nx = handTracker.getCursorX();
+                float ny = handTracker.getCursorY();
+                GestureState gs = handTracker.getGestureState();
+                boolean pinching = gs == GestureState.PINCH_DETECTED
+                        || gs == GestureState.PINCH_HOLDING
+                        || gs == GestureState.RELEASE_CONFIRMING;
+                boardView.setVirtualCursor(true, nx, ny, pinching);
+
+                if (gs == GestureState.PINCH_DETECTED && !virtualPinchDown) {
+                    virtualPinchDown = true;
+                    onPointerDown(nx, ny, true);
+                    BrowserInterop.setText(statusHandEl, "PINCH SELECT");
+                } else if (virtualPinchDown && (gs == GestureState.PINCH_HOLDING || gs == GestureState.RELEASE_CONFIRMING)) {
+                    onPointerMove(nx, ny);
+                    BrowserInterop.setText(statusHandEl, "PINCH DRAG");
+                } else if (virtualPinchDown && (gs == GestureState.PINCH_RELEASED || gs == GestureState.NO_PINCH)) {
+                    virtualPinchDown = false;
+                    onPointerUp(nx, ny);
+                    BrowserInterop.setText(statusHandEl, "RELEASED");
+                } else if (handTracker.isOpenPalm() && selectedPiece == null && !virtualPinchDown) {
+                    float pdx = handTracker.getPalmDeltaX();
+                    float pdy = handTracker.getPalmDeltaY();
+                    if (pdx != 0.0f || pdy != 0.0f) {
+                        boardView.orbit(-pdx * 165.0f, pdy * 105.0f);
                     }
+                    onPointerMove(nx, ny);
+                    BrowserInterop.setText(statusHandEl, "OPEN PALM (ROTATE)");
                 } else {
-                    boardView.setVirtualCursor(false, 0.5f, 0.5f, false);
-                    BrowserInterop.setText(statusHandEl, "NO HAND");
-                    // Only release if grace period expired (handTracker.isHandDetected() became false)
-                    if (virtualPinchDown) {
-                        virtualPinchDown = false;
-                        onPointerUp(handTracker.getCursorX(), handTracker.getCursorY());
-                    }
+                    onPointerMove(nx, ny);
+                    BrowserInterop.setText(statusHandEl, "INDEX CURSOR");
+                }
+            } else {
+                boardView.setVirtualCursor(false, 0.5f, 0.5f, false);
+                BrowserInterop.setText(statusHandEl, "NO HAND");
+                if (virtualPinchDown) {
+                    virtualPinchDown = false;
+                    onPointerUp(handTracker.getCursorX(), handTracker.getCursorY());
                 }
             }
         }
