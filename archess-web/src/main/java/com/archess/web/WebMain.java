@@ -126,7 +126,8 @@ public class WebMain {
 
         boardView = new Web3DBoardView(boardCanvas);
         HTMLCanvasElement offscreenCanvas = BrowserInterop.canvasById("webcam-offscreen");
-        handTracker = new WebHandTracker("webcam-video", offscreenCanvas);
+        HTMLCanvasElement previewCanvas = BrowserInterop.canvasById("webcam-preview-canvas");
+        handTracker = new WebHandTracker("webcam-video", offscreenCanvas, previewCanvas);
 
         bindUiEvents();
         bindCanvasEvents();

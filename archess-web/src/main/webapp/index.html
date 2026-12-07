@@ -95,9 +95,10 @@
 
                 <!-- Camera Floating PiP Preview -->
                 <div id="camera-pip" class="camera-pip hidden">
-                    <div class="pip-header">LIVE WEBCAM</div>
-                    <video id="webcam-video" autoplay playsinline muted></video>
+                    <div class="pip-header">LIVE WEBCAM + HAND TRACKING</div>
+                    <canvas id="webcam-preview-canvas"></canvas>
                 </div>
+                <video id="webcam-video" class="hidden" autoplay playsinline muted></video>
                 <canvas id="webcam-offscreen" class="hidden"></canvas>
 
                 <!-- Game Over Notification -->

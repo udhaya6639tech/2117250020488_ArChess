@@ -340,10 +340,10 @@ html, body {
     color: var(--cyan);
 }
 
-.camera-pip video {
+.camera-pip video,
+.camera-pip canvas {
     width: 100%;
     display: block;
-    transform: scaleX(-1);
 }
 
 .viewport-controls {
