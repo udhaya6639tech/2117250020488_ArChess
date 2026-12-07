@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '21'
           distribution: 'temurin'
@@ -34,13 +34,13 @@ jobs:
 
       - name: Prepare GitHub Pages artifacts
         run: |
+          ls -la archess-web/target/teavm-web
+          ls -la archess-web/target/teavm-web/teavm
           touch archess-web/target/teavm-web/.nojekyll
           cp archess-web/target/teavm-web/index.html archess-web/target/teavm-web/404.html
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
