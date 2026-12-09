@@ -267,27 +267,64 @@ html, body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 16px;
+    padding: 8px 14px;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     gap: 12px;
+    flex-wrap: wrap;
 }
 
 .brand-compact {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    flex-direction: column;
+    gap: 2px;
 }
 
 .brand-title {
     font-weight: 800;
+    font-size: 1.15rem;
     letter-spacing: 0.05em;
 }
 
 .brand-sub {
-    color: var(--muted);
-    font-size: 0.82rem;
+    color: var(--cyan);
+    font-size: 0.76rem;
+    font-weight: 600;
 }
+
+.hud-strip {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+}
+
+.hud-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 68px;
+}
+
+.hud-k {
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+}
+
+.hud-v {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+}
+
+.tone-text-cyan { color: var(--cyan) !important; }
+.tone-text-emerald { color: var(--emerald) !important; }
+.tone-text-amber { color: var(--amber) !important; }
+.tone-text-red { color: var(--red) !important; }
+.tone-text-muted { color: var(--muted) !important; }
 
 .top-actions {
     display: flex;
@@ -297,18 +334,56 @@ html, body {
 .workspace {
     flex: 1;
     display: grid;
-    grid-template-columns: 1fr 320px;
+    grid-template-columns: 1fr 276px;
     min-height: 0;
+}
+
+.viewport-column {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: #090d18;
 }
 
 .viewport-panel {
     position: relative;
+    flex: 1;
     background: #090d18;
     display: flex;
     align-items: center;
     justify-content: center;
     min-height: 0;
     overflow: hidden;
+}
+
+.bottom-controls-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+}
+
+.status-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 14px;
+    background: #070b15;
+    border-top: 1px solid var(--border);
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--emerald);
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.status-footer-tech {
+    color: var(--muted);
+    font-weight: 500;
 }
 
 .chess-canvas {

@@ -57,9 +57,9 @@
             <article class="card info-card">
                 <h3>How to Play</h3>
                 <ul class="instructions-list">
-                    <li><strong>Mouse / Touch:</strong> Click or drag any piece to a highlighted green square. Right-drag to orbit the 3D board, scroll to zoom.</li>
-                    <li><strong>Hand Tracking:</strong> Click <em>Camera: OFF</em> to enable your webcam. Move your index fingertip to aim the virtual cursor, then pinch thumb &amp; index to grab and release pieces.</li>
-                    <li><strong>Hidden Background Mode:</strong> Toggle <em>Preview: OFF</em> to hide the webcam feed while keeping hand tracking running in the background.</li>
+                    <li><strong>Virtual Finger Mouse:</strong> Clicking <em>Start Game</em> starts your webcam silently in the background (<em>CAMERA VIEW: OFF</em>). Point your index finger to move the white mouse arrow across the 3D board.</li>
+                    <li><strong>Pinch-to-Select &amp; Drag:</strong> Pinch thumb &amp; index together to select and drag a chess piece; open your fingers to drop onto a highlighted green square, or pinch the same square to deselect.</li>
+                    <li><strong>Camera View &amp; Mouse Fallback:</strong> Click <em>CAMERA VIEW: OFF / ON</em> anytime to show or hide the floating webcam preview without stopping tracking, or use your mouse/touchscreen directly.</li>
                 </ul>
             </article>
 
@@ -79,91 +79,89 @@
     <section id="game-screen" class="game-screen hidden">
         <header class="top-bar">
             <div class="brand-compact">
-                <button id="btn-back-welcome" class="btn btn-ghost btn-sm" type="button">&larr; Home</button>
                 <span class="brand-title">AR CHESS</span>
-                <span class="brand-sub">Play Chess in the Real World</span>
+                <span class="brand-sub">3D Chessboard – Finger Virtual Mouse &amp; Physical Mouse</span>
             </div>
-            <div class="top-actions">
-                <button id="btn-view-mode" class="btn btn-secondary btn-sm" type="button">View: 3D Angle</button>
-                <button id="btn-reset-camera" class="btn btn-secondary btn-sm" type="button">Reset View</button>
-                <button id="btn-fullscreen" class="btn btn-secondary btn-sm" type="button">Fullscreen</button>
+            <div class="hud-strip" role="status" aria-live="polite">
+                <div class="hud-cell"><span class="hud-k">CAMERA</span><span id="status-camera" class="hud-v tone-text-emerald">STARTING...</span></div>
+                <div class="hud-cell"><span class="hud-k">HAND</span><span id="status-hand" class="hud-v tone-text-muted">HAND NOT DETECTED</span></div>
+                <div class="hud-cell"><span class="hud-k">GESTURE</span><span id="status-gesture" class="hud-v">NO PINCH</span></div>
+                <div class="hud-cell"><span class="hud-k">HANDS</span><span id="status-hands" class="hud-v">0</span></div>
+                <div class="hud-cell"><span class="hud-k">PIECE</span><span id="status-piece" class="hud-v">NONE</span></div>
+                <div class="hud-cell"><span class="hud-k">ACTION</span><span id="status-action" class="hud-v tone-text-cyan">WHITE TO MOVE</span></div>
+                <div class="hud-cell"><span class="hud-k">TURN</span><span id="status-turn" class="hud-v">WHITE</span></div>
+                <div class="hud-cell"><span class="hud-k">LAST MOVE</span><span id="status-last-move" class="hud-v">NONE</span></div>
+                <div class="hud-cell"><span class="hud-k">RENDER</span><span class="hud-v tone-text-cyan">ACTIVE</span></div>
             </div>
         </header>
 
         <div class="workspace">
-            <!-- 3D Viewport -->
-            <div class="viewport-panel">
-                <canvas id="chess-canvas" class="chess-canvas"></canvas>
+            <!-- 3D Viewport + Video-Matching Bottom Controls -->
+            <div class="viewport-column">
+                <div class="viewport-panel">
+                    <canvas id="chess-canvas" class="chess-canvas"></canvas>
 
-                <!-- Camera Floating PiP Preview -->
-                <div id="camera-pip" class="camera-pip hidden">
-                    <div class="pip-header">LIVE WEBCAM + HAND TRACKING</div>
-                    <canvas id="webcam-preview-canvas"></canvas>
+                    <!-- Camera Floating PiP Preview (hidden when CAMERA VIEW: OFF) -->
+                    <div id="camera-pip" class="camera-pip hidden">
+                        <div class="pip-header">CAMERA VIEW (BACKGROUND TRACKING)</div>
+                        <canvas id="webcam-preview-canvas"></canvas>
+                    </div>
+                    <video id="webcam-video" class="hidden" autoplay playsinline muted></video>
+                    <canvas id="webcam-offscreen" class="hidden"></canvas>
+
+                    <!-- Game Over Notification -->
+                    <div id="gameover-banner" class="gameover-banner hidden">
+                        <span id="gameover-text">CHECKMATE!</span>
+                        <button id="btn-gameover-restart" class="btn btn-primary btn-sm" type="button">Play Again</button>
+                    </div>
+
+                    <!-- Camera Orbit/Zoom Bar -->
+                    <div class="viewport-controls">
+                        <button id="btn-orbit-left" class="btn btn-ghost btn-xs" type="button" title="Orbit Left">&#8634;</button>
+                        <button id="btn-orbit-right" class="btn btn-ghost btn-xs" type="button" title="Orbit Right">&#8635;</button>
+                        <button id="btn-orbit-up" class="btn btn-ghost btn-xs" type="button" title="Tilt Up">&#9650;</button>
+                        <button id="btn-orbit-down" class="btn btn-ghost btn-xs" type="button" title="Tilt Down">&#9660;</button>
+                        <button id="btn-zoom-in" class="btn btn-ghost btn-xs" type="button" title="Zoom In">+</button>
+                        <button id="btn-zoom-out" class="btn btn-ghost btn-xs" type="button" title="Zoom Out">&minus;</button>
+                    </div>
                 </div>
-                <video id="webcam-video" class="hidden" autoplay playsinline muted></video>
-                <canvas id="webcam-offscreen" class="hidden"></canvas>
 
-                <!-- Game Over Notification -->
-                <div id="gameover-banner" class="gameover-banner hidden">
-                    <span id="gameover-text">CHECKMATE!</span>
-                    <button id="btn-gameover-restart" class="btn btn-primary btn-sm" type="button">Play Again</button>
+                <div class="bottom-controls-bar">
+                    <button id="btn-cam-toggle" class="btn btn-secondary btn-sm" type="button">CAMERA VIEW: OFF</button>
+                    <button id="btn-undo" class="btn btn-secondary btn-sm" type="button">Undo</button>
+                    <button id="btn-restart" class="btn btn-secondary btn-sm" type="button">Restart</button>
+                    <button id="btn-tracking-toggle" class="btn btn-secondary btn-sm" type="button">Tracking: ON</button>
+                    <button id="btn-view-mode" class="btn btn-secondary btn-sm" type="button">View: 3D Angle</button>
+                    <button id="btn-reset-camera" class="btn btn-secondary btn-sm" type="button">Reset View</button>
+                    <button id="btn-fullscreen" class="btn btn-secondary btn-sm" type="button">Fullscreen</button>
+                    <button id="btn-back-welcome" class="btn btn-secondary btn-sm" type="button">Back to Home</button>
                 </div>
 
-                <!-- Camera Orbit/Zoom Bar -->
-                <div class="viewport-controls">
-                    <button id="btn-orbit-left" class="btn btn-ghost btn-xs" type="button" title="Orbit Left">&#8634;</button>
-                    <button id="btn-orbit-right" class="btn btn-ghost btn-xs" type="button" title="Orbit Right">&#8635;</button>
-                    <button id="btn-orbit-up" class="btn btn-ghost btn-xs" type="button" title="Tilt Up">&#9650;</button>
-                    <button id="btn-orbit-down" class="btn btn-ghost btn-xs" type="button" title="Tilt Down">&#9660;</button>
-                    <button id="btn-zoom-in" class="btn btn-ghost btn-xs" type="button" title="Zoom In">+</button>
-                    <button id="btn-zoom-out" class="btn btn-ghost btn-xs" type="button" title="Zoom Out">&minus;</button>
+                <div class="status-footer">
+                    <span id="status-footer-text">STATUS: INITIALIZING BACKGROUND CAMERA | FINGER VIRTUAL MOUSE</span>
+                    <span class="status-footer-tech">Java 21 + TeaVM | MediaPipe 21-Landmark | One Euro Virtual Mouse</span>
                 </div>
             </div>
 
             <!-- Right / Bottom Control Sidebar -->
             <aside class="sidebar">
                 <div class="panel-box">
-                    <h3>Game Status</h3>
+                    <h3>Match Controls</h3>
+                    <div class="btn-row">
+                        <button id="btn-redo" class="btn btn-secondary" type="button">Redo &rarr;</button>
+                    </div>
                     <div class="status-grid">
-                        <div class="stat-item">
-                            <span class="stat-label">Turn</span>
-                            <span id="status-turn" class="stat-val">WHITE</span>
-                        </div>
                         <div class="stat-item">
                             <span class="stat-label">State</span>
                             <span id="status-state" class="stat-val">ACTIVE</span>
                         </div>
-                    </div>
-                    <div id="status-action" class="action-pill tone-emerald">WHITE TO MOVE</div>
-                </div>
-
-                <div class="panel-box">
-                    <h3>Match Controls</h3>
-                    <div class="btn-row">
-                        <button id="btn-undo" class="btn btn-secondary" type="button">&larr; Back</button>
-                        <button id="btn-redo" class="btn btn-secondary" type="button">Forward &rarr;</button>
-                        <button id="btn-restart" class="btn btn-danger" type="button">Restart</button>
-                    </div>
-                </div>
-
-                <div class="panel-box">
-                    <h3>Camera &amp; Hand Tracking</h3>
-                    <div class="status-grid">
                         <div class="stat-item">
-                            <span class="stat-label">Camera</span>
-                            <span id="status-camera" class="stat-val">OFF</span>
+                            <span class="stat-label">Pinch</span>
+                            <span id="pinch-threshold-label" class="stat-val">Start 28% / Rel 44%</span>
                         </div>
-                        <div class="stat-item">
-                            <span class="stat-label">Hand</span>
-                            <span id="status-hand" class="stat-val">INACTIVE</span>
-                        </div>
-                    </div>
-                    <div class="btn-row">
-                        <button id="btn-tracking-toggle" class="btn btn-secondary" type="button">Tracking: OFF</button>
-                        <button id="btn-cam-toggle" class="btn btn-secondary btn-active" type="button">Camera: ON</button>
                     </div>
                     <div class="pinch-row">
-                        <span id="pinch-threshold-label" class="pinch-label">Start 42% / Rel 58%</span>
+                        <span class="pinch-label">Sensitivity</span>
                         <div class="pinch-btns">
                             <button id="btn-pinch-minus" class="btn btn-ghost btn-xs" type="button">-</button>
                             <button id="btn-pinch-plus" class="btn btn-ghost btn-xs" type="button">+</button>

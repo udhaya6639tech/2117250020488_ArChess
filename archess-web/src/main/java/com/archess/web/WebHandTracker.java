@@ -15,8 +15,16 @@ public class WebHandTracker {
 
     private static final int PREVIEW_W = 192;
     private static final int PREVIEW_H = 144;
-    private static final int MAX_LOST_GRACE_FRAMES = 8;
-    private static final float CURSOR_DEADZONE = 0.008f;
+    private static final int MAX_LOST_GRACE_FRAMES = 6;
+    private static final float EDGE_MARGIN = 0.05f;
+    private static final float CURSOR_DEADZONE = 0.0045f;
+    private static final float OUTLIER_JUMP_THRESHOLD = 0.24f;
+    private static final float OUTLIER_CONFIRM_RADIUS = 0.14f;
+    private static final float MAX_SINGLE_STEP = 0.42f;
+    private static final float ONE_EURO_MIN_CUTOFF = 0.65f;
+    private static final float ONE_EURO_BETA = 7.5f;
+    private static final float ONE_EURO_D_CUTOFF = 3.5f;
+    private static final float DEFAULT_DT_SEC = 1.0f / 30.0f;
 
     private final String videoId;
     private final CanvasRenderingContext2D previewCtx;
@@ -34,9 +42,16 @@ public class WebHandTracker {
 
     private float smoothX = 0.5f;
     private float smoothY = 0.5f;
-    private float velX = 0.0f;
-    private float velY = 0.0f;
+    private float filteredVelX = 0.0f;
+    private float filteredVelY = 0.0f;
+    private long lastFilterTimeMs = 0L;
     private boolean hasSmooth = false;
+    private boolean hasPrevRaw = false;
+    private float prevRawX = 0.5f;
+    private float prevRawY = 0.5f;
+    private boolean hasPendingOutlier = false;
+    private float pendingOutlierX = 0.5f;
+    private float pendingOutlierY = 0.5f;
 
     private float prevPalmX = 0.5f;
     private float prevPalmY = 0.5f;
@@ -89,9 +104,12 @@ public class WebHandTracker {
         handDetected = false;
         openPalm = false;
         hasSmooth = false;
+        hasPrevRaw = false;
+        hasPendingOutlier = false;
         hasPrevPalm = false;
-        velX = 0.0f;
-        velY = 0.0f;
+        filteredVelX = 0.0f;
+        filteredVelY = 0.0f;
+        lastFilterTimeMs = 0L;
         palmDeltaX = 0.0f;
         palmDeltaY = 0.0f;
         lostFrames = 0;
@@ -125,11 +143,11 @@ public class WebHandTracker {
     }
 
     public float getCursorX() {
-        return clamp(smoothX + velX * 0.25f, 0.0f, 1.0f);
+        return clamp(smoothX, 0.0f, 1.0f);
     }
 
     public float getCursorY() {
-        return clamp(smoothY + velY * 0.25f, 0.0f, 1.0f);
+        return clamp(smoothY, 0.0f, 1.0f);
     }
 
     public float getPalmDeltaX() {
@@ -186,9 +204,15 @@ public class WebHandTracker {
         if (!detected) {
             lostFrames++;
             hasPrevPalm = false;
+            hasPrevRaw = false;
+            hasPendingOutlier = false;
             openPalm = false;
             if (lostFrames > MAX_LOST_GRACE_FRAMES) {
                 handDetected = false;
+                hasSmooth = false;
+                filteredVelX = 0.0f;
+                filteredVelY = 0.0f;
+                lastFilterTimeMs = 0L;
                 latestLandmarks = null;
                 currentGesture = pinchDetector.update(null, 0.0f);
             }
@@ -206,39 +230,68 @@ public class WebHandTracker {
         HandLandmarks hand = new HandLandmarks(lmX, lmY, lmZ, 0.95f, true);
         this.latestLandmarks = hand;
 
-        // Map slightly inset camera region [0.08..0.92] -> [0..1] for comfortable edge reach
-        float mappedX = clamp((hand.getIndexTipX() - 0.08f) / 0.84f, 0.0f, 1.0f);
-        float mappedY = clamp((hand.getIndexTipY() - 0.08f) / 0.84f, 0.0f, 1.0f);
+        // Map slightly inset camera region [0.05..0.95] -> [0..1] for comfortable full-board reach
+        float mappedX = clamp((hand.getIndexTipX() - EDGE_MARGIN) / (1.0f - 2.0f * EDGE_MARGIN), 0.0f, 1.0f);
+        float mappedY = clamp((hand.getIndexTipY() - EDGE_MARGIN) / (1.0f - 2.0f * EDGE_MARGIN), 0.0f, 1.0f);
 
-        float cursorSpeed = 0.0f;
+        float rawSpeed = hasPrevRaw
+                ? (float) Math.hypot(mappedX - prevRawX, mappedY - prevRawY)
+                : 0.0f;
+        prevRawX = mappedX;
+        prevRawY = mappedY;
+        hasPrevRaw = true;
+
+        // Evaluate pinch state first so confirming/releasing frames anchor the cursor cleanly
+        currentGesture = pinchDetector.update(hand, rawSpeed);
+
+        long nowMs = System.currentTimeMillis();
         if (!hasSmooth) {
             smoothX = mappedX;
             smoothY = mappedY;
-            velX = 0.0f;
-            velY = 0.0f;
+            filteredVelX = 0.0f;
+            filteredVelY = 0.0f;
+            lastFilterTimeMs = nowMs;
             hasSmooth = true;
+            hasPendingOutlier = false;
+        } else if (currentGesture == GestureState.PINCH_CONFIRMING
+                || currentGesture == GestureState.PINCH_DETECTED
+                || currentGesture == GestureState.RELEASE_CONFIRMING
+                || currentGesture == GestureState.PINCH_RELEASED) {
+            // Keep cursor anchored at pre-pinch aim or drop point while fingers curl/open
+            hasPendingOutlier = false;
+            filteredVelX = 0.0f;
+            filteredVelY = 0.0f;
+            lastFilterTimeMs = nowMs;
         } else {
+            float dtSec = resolveFilterDtSeconds(nowMs);
             float dx = mappedX - smoothX;
             float dy = mappedY - smoothY;
-            float dist = (float) Math.sqrt(dx * dx + dy * dy);
-            cursorSpeed = dist;
-            if (dist < CURSOR_DEADZONE) {
-                velX = 0.0f;
-                velY = 0.0f;
+            float dist = (float) Math.hypot(dx, dy);
+
+            if (dist > OUTLIER_JUMP_THRESHOLD) {
+                if (hasPendingOutlier
+                        && Math.hypot(mappedX - pendingOutlierX, mappedY - pendingOutlierY) <= OUTLIER_CONFIRM_RADIUS) {
+                    hasPendingOutlier = false;
+                    if (dist > MAX_SINGLE_STEP) {
+                        float stepScale = MAX_SINGLE_STEP / dist;
+                        dx *= stepScale;
+                        dy *= stepScale;
+                        dist = MAX_SINGLE_STEP;
+                    }
+                    applyOneEuroMovement(dx, dy, dist, dtSec);
+                } else {
+                    pendingOutlierX = mappedX;
+                    pendingOutlierY = mappedY;
+                    hasPendingOutlier = true;
+                    filteredVelX *= 0.5f;
+                    filteredVelY *= 0.5f;
+                }
             } else {
-                float alpha = clamp(0.28f + dist * 2.2f, 0.28f, 0.65f);
-                float nextX = smoothX + alpha * dx;
-                float nextY = smoothY + alpha * dy;
-                velX = nextX - smoothX;
-                velY = nextY - smoothY;
-                smoothX = nextX;
-                smoothY = nextY;
+                hasPendingOutlier = false;
+                applyOneEuroMovement(dx, dy, dist, dtSec);
             }
         }
         handDetected = true;
-
-        // Reuse the exact desktop PinchDetector (thumb tip 4 vs index tip 8 normalized by palm size)
-        currentGesture = pinchDetector.update(hand, cursorSpeed);
 
         // Open-palm detection: all 4 fingers extended (tip Y < PIP Y) & not pinching
         boolean fourFingersOpen = (lmY[8] < lmY[6])
@@ -280,6 +333,47 @@ public class WebHandTracker {
         previewCtx.beginPath();
         previewCtx.arc(hand.getThumbTipX() * PREVIEW_W, hand.getThumbTipY() * PREVIEW_H, 3.5, 0, Math.PI * 2);
         previewCtx.fill();
+    }
+
+    private float resolveFilterDtSeconds(long nowMs) {
+        float dt = (lastFilterTimeMs > 0L && nowMs > lastFilterTimeMs)
+                ? (nowMs - lastFilterTimeMs) / 1000.0f
+                : DEFAULT_DT_SEC;
+        lastFilterTimeMs = nowMs;
+        if (dt < 0.005f) {
+            return DEFAULT_DT_SEC;
+        }
+        return clamp(dt, 0.012f, 0.100f);
+    }
+
+    private void applyOneEuroMovement(float dx, float dy, float dist, float dtSec) {
+        if (dist <= CURSOR_DEADZONE) {
+            filteredVelX *= 0.7f;
+            filteredVelY *= 0.7f;
+            return;
+        }
+        float effectiveDist = dist - CURSOR_DEADZONE;
+        float scale = effectiveDist / dist;
+        float effDx = dx * scale;
+        float effDy = dy * scale;
+
+        float rawVelX = effDx / dtSec;
+        float rawVelY = effDy / dtSec;
+        float alphaD = oneEuroAlpha(dtSec, ONE_EURO_D_CUTOFF);
+        filteredVelX += alphaD * (rawVelX - filteredVelX);
+        filteredVelY += alphaD * (rawVelY - filteredVelY);
+
+        float speed = (float) Math.hypot(filteredVelX, filteredVelY);
+        float cutoff = ONE_EURO_MIN_CUTOFF + ONE_EURO_BETA * speed;
+        float alpha = Math.min(0.94f, oneEuroAlpha(dtSec, cutoff));
+
+        smoothX = clamp(smoothX + alpha * effDx, 0.0f, 1.0f);
+        smoothY = clamp(smoothY + alpha * effDy, 0.0f, 1.0f);
+    }
+
+    private static float oneEuroAlpha(float dtSec, float cutoffHz) {
+        float tau = 1.0f / (float) (2.0 * Math.PI * cutoffHz);
+        return 1.0f / (1.0f + tau / dtSec);
     }
 
     private static float clamp(float v, float min, float max) {

@@ -71,7 +71,7 @@ public class WebMain {
 
     // Deterministic webcam & animation lifecycle
     private CameraState cameraState = CameraState.IDLE;
-    private boolean cameraPreviewVisible = true;
+    private boolean cameraPreviewVisible = false;
     private boolean virtualPinchDown = false;
     private boolean animationLoopStarted = false;
     private long lastHandSampleMs = 0L;
@@ -86,6 +86,11 @@ public class WebMain {
     private HTMLElement statusActionEl;
     private HTMLElement statusCameraEl;
     private HTMLElement statusHandEl;
+    private HTMLElement statusGestureEl;
+    private HTMLElement statusHandsEl;
+    private HTMLElement statusPieceEl;
+    private HTMLElement statusLastMoveEl;
+    private HTMLElement statusFooterEl;
     private HTMLElement moveHistoryEl;
     private HTMLElement btnUndo;
     private HTMLElement btnRedo;
@@ -116,6 +121,11 @@ public class WebMain {
         statusActionEl = BrowserInterop.byId("status-action");
         statusCameraEl = BrowserInterop.byId("status-camera");
         statusHandEl = BrowserInterop.byId("status-hand");
+        statusGestureEl = BrowserInterop.byId("status-gesture");
+        statusHandsEl = BrowserInterop.byId("status-hands");
+        statusPieceEl = BrowserInterop.byId("status-piece");
+        statusLastMoveEl = BrowserInterop.byId("status-last-move");
+        statusFooterEl = BrowserInterop.byId("status-footer-text");
         moveHistoryEl = BrowserInterop.byId("move-history-list");
 
         btnUndo = BrowserInterop.byId("btn-undo");
@@ -285,6 +295,7 @@ public class WebMain {
     }
 
     private void showWelcomeScreen() {
+        stopTracking();
         BrowserInterop.removeClass(welcomeScreen, "hidden");
         BrowserInterop.addClass(gameScreen, "hidden");
     }
@@ -293,6 +304,9 @@ public class WebMain {
         BrowserInterop.addClass(welcomeScreen, "hidden");
         BrowserInterop.removeClass(gameScreen, "hidden");
         boardView.markDirty();
+        if (cameraState == CameraState.IDLE) {
+            startTracking();
+        }
     }
 
     private void toggleViewMode() {
@@ -365,7 +379,8 @@ public class WebMain {
             BrowserInterop.setText(btnTrackingToggle, "Tracking: OFF");
             BrowserInterop.removeClass(btnTrackingToggle, "btn-active");
             BrowserInterop.setText(statusCameraEl, "DENIED");
-            BrowserInterop.setText(statusHandEl, "FALLBACK MOUSE");
+            BrowserInterop.setText(statusHandEl, "HAND NOT DETECTED");
+            BrowserInterop.setText(statusFooterEl, "STATUS: CAMERA PERMISSION DENIED | MOUSE & TOUCH ACTIVE");
             showError("Webcam unavailable: " + msg + " Mouse & touch controls remain active.");
         });
     }
@@ -384,8 +399,11 @@ public class WebMain {
         BrowserInterop.setText(btnTrackingToggle, "Tracking: OFF");
         BrowserInterop.removeClass(btnTrackingToggle, "btn-active");
         BrowserInterop.addClass(pipContainer, "hidden");
-        BrowserInterop.setText(statusCameraEl, cameraPreviewVisible ? "PREVIEW ON" : "PREVIEW OFF");
-        BrowserInterop.setText(statusHandEl, "INACTIVE");
+        BrowserInterop.setText(statusCameraEl, "CAMERA OFF");
+        BrowserInterop.setText(statusHandEl, "HAND NOT DETECTED");
+        BrowserInterop.setText(statusGestureEl, "NO PINCH");
+        BrowserInterop.setText(statusHandsEl, "0");
+        BrowserInterop.setText(statusFooterEl, "STATUS: CAMERA OFF | PHYSICAL MOUSE & TOUCH ACTIVE");
         setActionStatus("TRACKING STOPPED – MOUSE/TOUCH ACTIVE", "cyan");
     }
 
@@ -396,27 +414,30 @@ public class WebMain {
 
     private void updateCameraPreviewUi() {
         if (cameraPreviewVisible) {
-            BrowserInterop.setText(btnCamToggle, "Camera: ON");
+            BrowserInterop.setText(btnCamToggle, "CAMERA VIEW: ON");
             BrowserInterop.addClass(btnCamToggle, "btn-active");
         } else {
-            BrowserInterop.setText(btnCamToggle, "Camera: OFF");
+            BrowserInterop.setText(btnCamToggle, "CAMERA VIEW: OFF");
             BrowserInterop.removeClass(btnCamToggle, "btn-active");
         }
 
         if (cameraState != CameraState.RUNNING) {
             BrowserInterop.addClass(pipContainer, "hidden");
             if (cameraState == CameraState.IDLE) {
-                BrowserInterop.setText(statusCameraEl, cameraPreviewVisible ? "PREVIEW ON" : "PREVIEW OFF");
+                BrowserInterop.setText(statusCameraEl, "CAMERA OFF");
+                BrowserInterop.setText(statusFooterEl, "STATUS: CAMERA OFF | PHYSICAL MOUSE & TOUCH ACTIVE");
             }
             return;
         }
 
         if (cameraPreviewVisible) {
             BrowserInterop.removeClass(pipContainer, "hidden");
-            BrowserInterop.setText(statusCameraEl, "TRACKING + PREVIEW");
+            BrowserInterop.setText(statusCameraEl, "CAMERA VIEW VISIBLE");
+            BrowserInterop.setText(statusFooterEl, "STATUS: CAMERA VIEW VISIBLE | FINGER VIRTUAL MOUSE ACTIVE");
         } else {
             BrowserInterop.addClass(pipContainer, "hidden");
-            BrowserInterop.setText(statusCameraEl, "TRACKING (BG)");
+            BrowserInterop.setText(statusCameraEl, "CAMERA RUNNING IN BG");
+            BrowserInterop.setText(statusFooterEl, "STATUS: CAMERA RUNNING IN BACKGROUND | FINGER VIRTUAL MOUSE ACTIVE");
         }
     }
 
@@ -444,11 +465,10 @@ public class WebMain {
         dragWorldX = wx;
         dragWorldZ = wz;
 
-        if (selectedPiece != null && !fromPinch) {
+        if (selectedPiece != null && !dragging && selectedByClickIdle) {
             if (f == selectedFile && r == selectedRank) {
-                dragging = false;
-                selectedByClickIdle = false;
-                syncSelectionToView();
+                clearSelection();
+                setActionStatus("DESELECTED", "cyan");
                 return;
             }
             int[] dest = resolveLegalDestinationSquare(f, r, wx, wz);
@@ -460,11 +480,15 @@ public class WebMain {
             ChessPiece clickedOwn = chessGame.getPiece(f, r);
             if (clickedOwn != null && clickedOwn.getColor() == chessGame.getCurrentTurn()) {
                 selectPiece(f, r, clickedOwn, wx, wz);
-                selectedByClickIdle = false;
+                if (fromPinch) {
+                    dragging = true;
+                    syncSelectionToView();
+                    setActionStatus("DRAGGING " + clickedOwn.getDisplayName(), "cyan");
+                }
                 return;
             }
             clearSelection();
-            setActionStatus("ILLEGAL MOVE – SELECTION CLEARED", "amber");
+            setActionStatus("ILLEGAL MOVE – RESTORED", "amber");
             return;
         }
 
@@ -472,12 +496,15 @@ public class WebMain {
         if (picked != null) {
             ChessPiece piece = chessGame.getPiece(picked[0], picked[1]);
             selectPiece(picked[0], picked[1], piece, wx, wz);
-            selectedByClickIdle = false;
             if (fromPinch) {
                 dragging = true;
                 syncSelectionToView();
-                setActionStatus("PINCH DRAGGING " + piece.getDisplayName(), "cyan");
+                setActionStatus("DRAGGING " + piece.getDisplayName(), "cyan");
             }
+        } else {
+            clearSelection();
+            ChessPiece direct = chessGame.getPiece(f, r);
+            setActionStatus(direct != null ? "OPPONENT PIECE" : "EMPTY SQUARE", "amber");
         }
     }
 
@@ -530,15 +557,11 @@ public class WebMain {
         float wx = mapped[2];
         float wz = mapped[3];
 
-        if (!dragging) {
-            if (!selectedByClickIdle) {
-                selectedByClickIdle = true;
-                setActionStatus("SELECTED " + selectedPiece.getDisplayName() + " – CLICK DESTINATION", "cyan");
-            } else {
-                selectedByClickIdle = false;
-                clearSelection();
-            }
+        if (!dragging || (f == selectedFile && r == selectedRank)) {
+            dragging = false;
+            selectedByClickIdle = true;
             syncSelectionToView();
+            setActionStatus("READY (CLICK TARGET OR SAME SQUARE TO DESELECT)", "cyan");
             return;
         }
 
@@ -548,7 +571,7 @@ public class WebMain {
             attemptOrPromptMove(selectedFile, selectedRank, dest[0], dest[1]);
         } else {
             clearSelection();
-            setActionStatus("ILLEGAL DROP – PIECE RESTORED", "red");
+            setActionStatus("ILLEGAL MOVE – RESTORED", "red");
         }
     }
 
@@ -653,6 +676,8 @@ public class WebMain {
         GameState state = chessGame.getGameState();
         BrowserInterop.setText(statusTurnEl, turn == Color.WHITE ? "WHITE" : "BLACK");
         BrowserInterop.setText(statusStateEl, state.name());
+        BrowserInterop.setText(statusLastMoveEl, chessGame.getLastMoveText());
+        BrowserInterop.setText(statusPieceEl, selectedPiece != null ? selectedPiece.getDisplayName() : "NONE");
         setActionStatus(actionMsg, state == GameState.CHECK ? "amber" : "emerald");
 
         BrowserInterop.setDisabled(btnUndo, !chessGame.canUndo());
@@ -699,17 +724,18 @@ public class WebMain {
         for (ChessMove m : activeLegalMoves) {
             coords.add("" + (char) ('A' + m.getToFile()) + (m.getToRank() + 1));
         }
+        BrowserInterop.setText(statusPieceEl, selectedPiece != null ? selectedPiece.getDisplayName() : "NONE");
         boardView.setSelectionState(selectedFile, selectedRank, hoverFile, hoverRank, coords,
                 dragging, dragWorldX, dragWorldZ);
     }
 
     private void setActionStatus(String text, String tone) {
         BrowserInterop.setText(statusActionEl, text);
-        BrowserInterop.removeClass(statusActionEl, "tone-cyan");
-        BrowserInterop.removeClass(statusActionEl, "tone-emerald");
-        BrowserInterop.removeClass(statusActionEl, "tone-amber");
-        BrowserInterop.removeClass(statusActionEl, "tone-red");
-        BrowserInterop.addClass(statusActionEl, "tone-" + tone);
+        BrowserInterop.removeClass(statusActionEl, "tone-text-cyan");
+        BrowserInterop.removeClass(statusActionEl, "tone-text-emerald");
+        BrowserInterop.removeClass(statusActionEl, "tone-text-amber");
+        BrowserInterop.removeClass(statusActionEl, "tone-text-red");
+        BrowserInterop.addClass(statusActionEl, "tone-text-" + tone);
     }
 
     private void updatePinchLabel() {
@@ -813,18 +839,18 @@ public class WebMain {
                         || gs == GestureState.PINCH_HOLDING
                         || gs == GestureState.RELEASE_CONFIRMING;
                 boardView.setVirtualCursor(true, nx, ny, pinching);
+                BrowserInterop.setText(statusHandEl, "TRACKING");
+                BrowserInterop.setText(statusGestureEl, gs.getDisplayName());
+                BrowserInterop.setText(statusHandsEl, "1");
 
                 if (gs == GestureState.PINCH_DETECTED && !virtualPinchDown) {
                     virtualPinchDown = true;
                     onPointerDown(nx, ny, true);
-                    BrowserInterop.setText(statusHandEl, "PINCH SELECT");
                 } else if (virtualPinchDown && (gs == GestureState.PINCH_HOLDING || gs == GestureState.RELEASE_CONFIRMING)) {
                     onPointerMove(nx, ny);
-                    BrowserInterop.setText(statusHandEl, "PINCH DRAG");
                 } else if (virtualPinchDown && (gs == GestureState.PINCH_RELEASED || gs == GestureState.NO_PINCH)) {
                     virtualPinchDown = false;
                     onPointerUp(nx, ny);
-                    BrowserInterop.setText(statusHandEl, "RELEASED");
                 } else if (handTracker.isOpenPalm() && selectedPiece == null && !virtualPinchDown) {
                     float pdx = handTracker.getPalmDeltaX();
                     float pdy = handTracker.getPalmDeltaY();
@@ -832,17 +858,18 @@ public class WebMain {
                         boardView.orbit(-pdx * 165.0f, pdy * 105.0f);
                     }
                     onPointerMove(nx, ny);
-                    BrowserInterop.setText(statusHandEl, "OPEN PALM (ROTATE)");
                 } else {
                     onPointerMove(nx, ny);
-                    BrowserInterop.setText(statusHandEl, "INDEX CURSOR");
                 }
             } else {
                 boardView.setVirtualCursor(false, 0.5f, 0.5f, false);
-                BrowserInterop.setText(statusHandEl, "NO HAND");
+                BrowserInterop.setText(statusHandEl, "HAND NOT DETECTED");
+                BrowserInterop.setText(statusGestureEl, "NO PINCH");
+                BrowserInterop.setText(statusHandsEl, "0");
                 if (virtualPinchDown) {
                     virtualPinchDown = false;
-                    onPointerUp(handTracker.getCursorX(), handTracker.getCursorY());
+                    clearSelection();
+                    setActionStatus("HAND LOST – CANCELLED", "amber");
                 }
             }
         }
