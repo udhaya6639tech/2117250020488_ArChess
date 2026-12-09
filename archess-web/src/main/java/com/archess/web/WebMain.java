@@ -56,8 +56,10 @@ public class WebMain {
     private float dragWorldX = 0.0f;
     private float dragWorldZ = 0.0f;
 
-    // Camera orbit state (360-degree mouse & open-palm rotation)
+    // Camera orbit state (360-degree touch & mouse rotation)
     private boolean orbiting = false;
+    private boolean touchOrbiting = false;
+    private boolean touchPieceActive = false;
     private double lastOrbitX = 0.0;
     private double lastOrbitY = 0.0;
     private boolean topDownMode = false;
@@ -214,13 +216,24 @@ public class WebMain {
             double cy = BrowserInterop.clientY(e);
             float[] norm = toNormalizedCoords(cx, cy);
 
-            if (btn == 2 || btn == 1 || (btn == 0 && selectedPiece == null && !boardView.isPointOnBoard(norm[0], norm[1]))) {
+            if (btn == 2 || btn == 1) {
                 orbiting = true;
                 lastOrbitX = cx;
                 lastOrbitY = cy;
                 return;
             }
             if (btn == 0) {
+                if (selectedPiece == null) {
+                    float[] m = boardView.mapScreenToBoard(norm[0], norm[1]);
+                    boolean hasFriendly = m != null && resolveSelectablePieceSquare(
+                            (int) m[0], (int) m[1], m[2], m[3], chessGame.getCurrentTurn()) != null;
+                    if (!hasFriendly) {
+                        orbiting = true;
+                        lastOrbitX = cx;
+                        lastOrbitY = cy;
+                        return;
+                    }
+                }
                 onPointerDown(norm[0], norm[1], false);
             }
         });
@@ -269,18 +282,64 @@ public class WebMain {
 
         BrowserInterop.on(boardCanvas, "touchstart", e -> {
             BrowserInterop.preventDefault(e);
-            float[] norm = toNormalizedCoords(BrowserInterop.touchX(e), BrowserInterop.touchY(e));
-            onPointerDown(norm[0], norm[1], false);
+            double tx = BrowserInterop.touchX(e);
+            double ty = BrowserInterop.touchY(e);
+            float[] norm = toNormalizedCoords(tx, ty);
+            float[] mapped = boardView.mapScreenToBoard(norm[0], norm[1]);
+            boolean touchedPieceOrLegal = false;
+            if (mapped != null) {
+                int tf = (int) mapped[0];
+                int tr = (int) mapped[1];
+                ChessPiece tp = chessGame.getPiece(tf, tr);
+                if (tp != null && tp.getColor() == chessGame.getCurrentTurn()) {
+                    touchedPieceOrLegal = true;
+                } else if (selectedPiece != null && resolveLegalDestinationSquare(tf, tr, mapped[2], mapped[3]) != null) {
+                    touchedPieceOrLegal = true;
+                }
+            }
+            if (touchedPieceOrLegal) {
+                touchPieceActive = true;
+                touchOrbiting = false;
+                onPointerDown(norm[0], norm[1], false);
+            } else {
+                touchPieceActive = false;
+                touchOrbiting = true;
+                lastOrbitX = tx;
+                lastOrbitY = ty;
+            }
         });
         BrowserInterop.on(boardCanvas, "touchmove", e -> {
             BrowserInterop.preventDefault(e);
-            float[] norm = toNormalizedCoords(BrowserInterop.touchX(e), BrowserInterop.touchY(e));
-            onPointerMove(norm[0], norm[1]);
+            double tx = BrowserInterop.touchX(e);
+            double ty = BrowserInterop.touchY(e);
+            if (touchOrbiting) {
+                float dx = (float) (tx - lastOrbitX);
+                float dy = (float) (ty - lastOrbitY);
+                lastOrbitX = tx;
+                lastOrbitY = ty;
+                boardView.orbit(-dx * 0.45f, dy * 0.35f);
+                return;
+            }
+            if (touchPieceActive) {
+                float[] norm = toNormalizedCoords(tx, ty);
+                onPointerMove(norm[0], norm[1]);
+            }
         });
         BrowserInterop.on(boardCanvas, "touchend", e -> {
             BrowserInterop.preventDefault(e);
-            float[] norm = toNormalizedCoords(BrowserInterop.touchX(e), BrowserInterop.touchY(e));
-            onPointerUp(norm[0], norm[1]);
+            if (touchOrbiting) {
+                touchOrbiting = false;
+                return;
+            }
+            if (touchPieceActive) {
+                touchPieceActive = false;
+                float[] norm = toNormalizedCoords(BrowserInterop.touchX(e), BrowserInterop.touchY(e));
+                onPointerUp(norm[0], norm[1]);
+            }
+        });
+        BrowserInterop.on(boardCanvas, "touchcancel", e -> {
+            touchOrbiting = false;
+            touchPieceActive = false;
         });
     }
 
@@ -371,7 +430,7 @@ public class WebMain {
             BrowserInterop.setText(btnTrackingToggle, "Tracking: ON");
             BrowserInterop.addClass(btnTrackingToggle, "btn-active");
             updateCameraPreviewUi();
-            setActionStatus("HAND TRACKING ACTIVE – PINCH TO MOVE, OPEN PALM TO ROTATE", "emerald");
+            setActionStatus("HAND TRACKING ACTIVE – POINT TO AIM, PINCH TO MOVE", "emerald");
         }, msg -> {
             cameraState = CameraState.ERROR;
             handTracker.setTrackingEnabled(false);
@@ -851,13 +910,6 @@ public class WebMain {
                 } else if (virtualPinchDown && (gs == GestureState.PINCH_RELEASED || gs == GestureState.NO_PINCH)) {
                     virtualPinchDown = false;
                     onPointerUp(nx, ny);
-                } else if (handTracker.isOpenPalm() && selectedPiece == null && !virtualPinchDown) {
-                    float pdx = handTracker.getPalmDeltaX();
-                    float pdy = handTracker.getPalmDeltaY();
-                    if (pdx != 0.0f || pdy != 0.0f) {
-                        boardView.orbit(-pdx * 165.0f, pdy * 105.0f);
-                    }
-                    onPointerMove(nx, ny);
                 } else {
                     onPointerMove(nx, ny);
                 }
